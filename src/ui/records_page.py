@@ -12,15 +12,13 @@
 from __future__ import annotations
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import (QApplication, QComboBox, QFileDialog, QHBoxLayout,
+from PySide6.QtWidgets import (QComboBox, QFileDialog, QHBoxLayout,
                                QLabel, QLineEdit, QMessageBox, QPushButton,
                                QTableWidget, QVBoxLayout,
                                QWidget)
 
-from src.services import company_detector as cd
 from src.services.excel_service import (ExcelLockedError,
                                         RecordRowMismatchError)
-from src.models.oqc_record import OQCRecord
 from src.ui.app_context import AppContext
 from src.ui.widgets import autosize, fill_row, setup_table
 from src.utils import helpers
@@ -82,7 +80,7 @@ class RecordsPage(QWidget):
     def __init__(self, context: AppContext, parent=None):
         super().__init__(parent)
         self.context = context
-        self._rows = []          # list[OQCRecord] 目前篩選後
+        self._rows = []          # 目前篩選後的紀錄清單
         self._build()
 
     def _build(self):

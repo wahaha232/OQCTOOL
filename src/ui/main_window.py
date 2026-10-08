@@ -11,7 +11,7 @@ import os
 from datetime import date
 
 from PySide6.QtCore import QEvent, QRect, Qt, QTimer
-from PySide6.QtGui import (QAction, QColor, QGuiApplication, QIcon, QPainter,
+from PySide6.QtGui import (QAction, QColor, QIcon, QPainter,
                            QPixmap)
 from PySide6.QtWidgets import (QApplication, QFrame, QLabel, QHBoxLayout,
                                QMainWindow, QMenu, QPushButton,

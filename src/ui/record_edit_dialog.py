@@ -8,8 +8,7 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from PySide6.QtCore import QDate
-from PySide6.QtWidgets import (QComboBox, QDialog, QDialogButtonBox,
+from PySide6.QtWidgets import (QDialog, QDialogButtonBox,
                                QFormLayout, QGroupBox, QHBoxLayout, QLineEdit,
                                QMessageBox, QRadioButton, QLabel)
 from PySide6.QtWidgets import QWidget

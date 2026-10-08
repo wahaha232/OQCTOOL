@@ -59,15 +59,6 @@ class CompanyDetectionResult:
     def is_unknown(self) -> bool:
         return self.status == "unknown"
 
-    def describe(self) -> str:
-        if self.status == "known":
-            return f"自動判別：{self.prefix} → {self.company}"
-        if self.status == "no_prefix":
-            return f"無英文字前綴 → {self.company}"
-        if self.status == "unknown":
-            return f"未知公司代碼：{self.prefix}"
-        return "尚未輸入出通單號"
-
 
 def analyze(document_number: str | None) -> CompanyDetectionResult:
     """判斷出通單號之公司，回 CompanyDetectionResult（依 §十三 流程圖）。
@@ -101,13 +92,6 @@ def analyze(document_number: str | None) -> CompanyDetectionResult:
 
     # 未知英文字前綴：不可亂猜，回 None
     return CompanyDetectionResult(prefix_key, None, "unknown")
-
-
-def is_known_prefix(document_number: str | None) -> bool:
-    """提供 UI：此出通單號可否被判別為已知公司(含無前綴-健略)。"""
-    if not (document_number or "").strip():
-        return False
-    return analyze(document_number).is_known
 
 
 def get_detect_company(document_number: str | None) -> str | None:

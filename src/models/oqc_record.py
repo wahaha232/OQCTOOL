@@ -66,21 +66,3 @@ class OQCRecord:
             return self.created_at.strftime("%Y/%m/%d %H:%M:%S")
         return self.created_at.strftime("%Y/%m/%d")
 
-    def to_excel_tuple(self):
-        """回傳依實際欄位順序之值，供 ExcelService 寫入。
-
-        欄位順序由實際 Excel 決定；寫入時月份/日期依沿用規則另行處理，
-        故此行不直接代表 Excel 列。
-        """
-        return {
-            "month": self.month,
-            "date": self.date,
-            "customer": self.customer,
-            "company": self.company,
-            "document_number": self.document_number,
-            "shipment_type": self.shipment_type,
-            "report_type": self.report_type,
-            "quantity": self.quantity,
-            "box_count": self.box_count,
-            "created_at": self.created_at,
-        }

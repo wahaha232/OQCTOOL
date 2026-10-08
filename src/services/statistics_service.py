@@ -60,16 +60,6 @@ class StatisticsService:
         c = Counter(r.company for r in self.records if r.company)
         return _sorted_desc(c)
 
-    def company_stats_for(self, month_year=None):
-        """若給 (year,month) 則只算該月；供後續 UI 使用。"""
-        c = Counter()
-        for r in self.records:
-            if month_year is not None and self.month_key(r) != month_year:
-                continue
-            if r.company:
-                c[r.company] += 1
-        return _sorted_desc(c)
-
     def customer_stats(self, top: int = 15) -> list[tuple[str, int]]:
         c = Counter(r.customer for r in self.records if r.customer)
         items = _sorted_desc(c)
@@ -110,24 +100,8 @@ class StatisticsService:
         return self.total_box_count((t.year, t.month))
 
     # ------------------------------------------------------------------ #
-    # 出貨別 × 箱數(2026/10 新增)
+    # 出貨別 × 數量(2026/10 新增)
     # ------------------------------------------------------------------ #
-    def box_count_by_shipment(self) -> dict[str, int]:
-        """依「出口／國內」加總箱數。
-
-        為什麼需要獨立一支：
-        「出口(全部)」卡片統計的是**筆數**(幾件)，但 OQC 現場更常要看
-        「這個月出口總共出了幾箱」。兩者語意不同、數字也幾乎不會相同
-        (1 筆紀錄可能等於 5 箱)，故不可共用同一個計數來源。
-
-        回傳 {"出口": 0, "國內": 0}；箱數為 0(未填)的紀錄不影響加總。
-        """
-        out = {"出口": 0, "國內": 0}
-        for r in self.records:
-            if r.shipment_type in out:
-                out[r.shipment_type] += int(r.box_count or 0)
-        return out
-
     def quantity_by_shipment(self) -> dict[str, int]:
         """依「出口／國內」加總數量(與 box_count_by_shipment 對稱)。"""
         out = {"出口": 0, "國內": 0}

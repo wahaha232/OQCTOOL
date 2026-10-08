@@ -218,8 +218,6 @@ class ExcelService:
             # 記憶體中沿用前一個有效月份/日期（§25）
             eff_date = parsed if parsed is not None else last_date
             eff_month = month_int if month_int else last_month
-            if eff_month and last_date is None:
-                pass
             if eff_date is not None:
                 last_date = eff_date
             if eff_month:
@@ -262,41 +260,6 @@ class ExcelService:
             records.append(rec)
         return records
 
-    def read_recent(self, n: int = 10) -> list[OQCRecord]:
-        return self.read_all()[-n:]
-
-    # ------------------------------------------------------------------ #
-    # 日期查詢(首頁：讀取最近日期 / 指定日期區間)
-    # ------------------------------------------------------------------ #
-    def latest_record_date(self) -> date | None:
-        """回傳資料中「最新的紀錄日期」(不含已軟刪除列)；無資料回 None。
-
-        以 record.date 為準(read_all 已做空白日期向前沿用)，
-        故即使日期欄留白也能對應到實際日期。
-        """
-        dates = [d for d in (helpers.record_date(r) for r in self.read_all())
-                 if d is not None]
-        return max(dates) if dates else None
-
-    def earliest_record_date(self) -> date | None:
-        """回傳資料中「最早的紀錄日期」；無資料回 None。"""
-        dates = [d for d in (helpers.record_date(r) for r in self.read_all())
-                 if d is not None]
-        return min(dates) if dates else None
-
-    def date_range(self) -> tuple[date | None, date | None]:
-        """回傳 (最早日期, 最新日期)，供首頁日曆的有效範圍參考。"""
-        return self.earliest_record_date(), self.latest_record_date()
-
-    def records_in_date_window(self, end_date: date, days: int = 7
-                               ) -> list[OQCRecord]:
-        """讀取「以 end_date 為結束日、往前 days 天」區間內的紀錄(含頭含尾)。
-
-        供首頁「刷新(讀取最近日期)」與「指定讀取日期」使用。
-        完全不寫入 Excel，僅做唯讀篩選。
-        """
-        return helpers.filter_by_date_window(self.read_all(), end_date, days)
-
     def all_document_numbers(self) -> list[str]:
         return [r.document_number for r in self.read_all()]
 
@@ -329,7 +292,6 @@ class ExcelService:
             for fld, c in list(self.column_map.items()):
                 if c >= col:
                     self.column_map[fld] = c + 1
-            return col
         return col
 
     def _style_header_like(self, col: int) -> None:
@@ -760,6 +722,4 @@ class ExcelService:
                 self.workbook.close()
         except Exception:
             pass
-# __APPEND__
-
 

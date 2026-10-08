@@ -287,15 +287,6 @@ def filter_by_date_window(records, end_date: date, days: int = 7):
     return out
 
 
-def date_to_month_int(value) -> int:
-    """由日期得出月份數字(1-12)。"""
-    if isinstance(value, datetime):
-        return value.month
-    if isinstance(value, date):
-        return value.month
-    return 0
-
-
 # ------------------------------------------------------------------ #
 # 日期合理性(2026/09 修正：首頁與紀錄管理不同步)
 # ------------------------------------------------------------------ #

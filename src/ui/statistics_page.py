@@ -18,8 +18,7 @@ from datetime import date
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (QFrame, QGridLayout, QHBoxLayout, QLabel,
-                               QTableWidget, QTableWidgetItem, QVBoxLayout,
-                               QWidget)
+                               QTableWidget, QVBoxLayout, QWidget)
 
 from src.services.statistics_service import StatisticsService
 from src.ui.app_context import AppContext

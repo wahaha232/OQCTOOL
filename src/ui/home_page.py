@@ -28,15 +28,13 @@ from datetime import date, datetime
 from PySide6.QtCore import QDate, Qt, QTimer
 from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import (QComboBox, QDateEdit, QFrame, QGridLayout,
-                               QHBoxLayout, QHeaderView, QLabel, QLineEdit,
+                               QHBoxLayout, QLabel, QLineEdit,
                                QMessageBox, QPushButton, QTableWidget,
                                QVBoxLayout, QWidget)
 
 from src.services.excel_service import ExcelLockedError
-from src.ui import theme
 from src.ui.app_context import AppContext
-from src.ui.widgets import (ALIGN_CENTER, ALIGN_LEFT, ALIGN_RIGHT, autosize,
-                            fill_row, setup_table)
+from src.ui.widgets import autosize, fill_row, setup_table
 from src.utils import helpers
 from src.utils.logger import get_logger
 
