@@ -70,6 +70,15 @@ class RecordRowMismatchError(Exception):
     """
 
 
+class ExcelSourceChangedError(Exception):
+    """Excel 自上回載入後已被其他程式修改時拋出（R3）。
+
+    情境：載入 workbook 後到按下儲存之間，另一個人/程式存了同一個檔案。
+    若仍以記憶體中的舊內容整檔寫回，會蓋掉對方的修改。
+    此時**絕不覆蓋**，要求使用者重新載入後再操作。
+    """
+
+
 class ExcelService:
     def __init__(self, file_path: str, sheet_name: str | None = None):
         self.file_path = file_path
@@ -78,6 +87,9 @@ class ExcelService:
         self.worksheet = None
         self.column_map: dict[str, int] = {}
         self.header_row = 1
+        # 載入當下的檔案 mtime（R3）：寫入前比對，避免用過期內容覆蓋
+        # 其他程式在這段期間對 Excel 所做的修改。
+        self.loaded_mtime: float | None = None
 
     # ------------------------------------------------------------------ #
     # 鎖定偵測 / 存在性
@@ -102,6 +114,37 @@ class ExcelService:
             raise ExcelLockedError(
                 f"無法寫入 Excel：{os.path.basename(self.file_path)} "
                 "可能正在 Microsoft Excel 中開啟。\n請關閉 Excel 後再重新儲存。")
+        self.ensure_source_unchanged()
+
+    def ensure_source_unchanged(self):
+        """R3：寫入前確認 Excel 自上回載入後未被其他程式修改。
+
+        workbook 是載入當下的快照，之後才寫回檔案；若這段期間 Excel 已被
+        別人存檔，直接覆寫會蓋掉對方剛完成、而我們記憶體裡沒有的修改
+        （ensure_writable 只檢查檔案是否被鎖定，檢查不出內容已改變）。
+        因此在實際寫檔前用 mtime 比對，一旦不符就中止，交由使用者重新載入。
+        """
+        if self.loaded_mtime is None or not os.path.exists(self.file_path):
+            return
+        try:
+            current = os.path.getmtime(self.file_path)
+        except OSError:                      # pragma: no cover - 防禦性
+            return
+        if current == self.loaded_mtime:
+            return
+        mtime_text = datetime.fromtimestamp
+        raise ExcelSourceChangedError(
+            f"Excel 檔在操作期間已被其他程式修改：\n{self.file_path}\n\n"
+            f"　載入時間：{mtime_text(self.loaded_mtime):%Y/%m/%d %H:%M:%S}\n"
+            f"　目前時間：{mtime_text(current):%Y/%m/%d %H:%M:%S}\n\n"
+            "為避免覆蓋他人的修改，已中止本次寫入。\n"
+            "請重新載入資料後再操作。")
+
+    def _prepare_write(self):
+        """所有寫入 Excel 前的統一前置檢查（鎖定 + 外部修改）。"""
+        if self.worksheet is None:
+            raise RuntimeError("尚未載入 Excel")
+        self.ensure_writable()
 
     # ------------------------------------------------------------------ #
     # 載入
@@ -111,7 +154,13 @@ class ExcelService:
             raise FileNotFoundError(f"找不到 Excel 檔：{self.file_path}")
         if sheet_name:
             self.sheet_name = sheet_name
+        # R3：先記錄載入前的檔案時間，載入完成後再取一次；兩者相同才代表
+        # 這份 workbook 確實反映目前磁碟內容（載入期間若有外部寫入，
+        # 內容可能不完整，開頭就不放行寫入）。
+        mtime_before = os.path.getmtime(self.file_path)
         self.workbook = openpyxl.load_workbook(self.file_path, data_only=False)
+        mtime_after = os.path.getmtime(self.file_path)
+        self.loaded_mtime = mtime_after if mtime_after == mtime_before else None
         if not self.sheet_name or self.sheet_name not in self.workbook.sheetnames:
             ws = self.workbook.worksheets[0]
             self.sheet_name = ws.title
@@ -520,9 +569,7 @@ class ExcelService:
     # 新增 / 修改 / 刪除(確認未鎖定→備份→寫入→儲存)
     # ------------------------------------------------------------------ #
     def add_record(self, record: OQCRecord) -> int:
-        if self.worksheet is None:
-            raise RuntimeError("尚未載入 Excel")
-        self.ensure_writable()
+        self._prepare_write()
         BackupService(self.file_path).create_backup()
         # 登錄時間：新增時自動以「按下儲存的當下」記錄(呼叫端未帶才補)
         if record.created_at is None and not (record.created_at_text or "").strip():
@@ -540,12 +587,21 @@ class ExcelService:
                  record.company, helpers.format_created_at(record.created_at, "-"))
         return row
 
-    def update_record(self, excel_row: int, record: OQCRecord) -> None:
-        if self.worksheet is None:
-            raise RuntimeError("尚未載入 Excel")
-        self.ensure_writable()
+    def update_record(self, excel_row: int, record: OQCRecord,
+                      expected_doc: str | None = None) -> None:
+        """更新既有列。
+
+        expected_doc（R1 修正）：**編輯前的原始出通單號**，只用來確認
+        excel_row 目前仍是同一筆。record.document_number 是使用者修改後的
+        新單號，只負責寫入新值，不參與身分驗證——否則「把單號 A 改成 B」
+        會因為原列單號仍是 A 而永遠被判定為列號不符。
+        未帶 expected_doc 時退回用 record.document_number（相容舊呼叫）。
+        """
+        self._prepare_write()
         # 寫入前驗證：此列是否仍為同一筆(防止 Excel 被外部插列/排序後改錯列)
-        row = self.resolve_row_for(excel_row, record.document_number)
+        identity_doc = expected_doc if expected_doc is not None \
+            else record.document_number
+        row = self.resolve_row_for(excel_row, identity_doc)
         BackupService(self.file_path).create_backup()
         self._write_record_at(record, row, copy_from=row)
         self._store()
@@ -585,7 +641,7 @@ class ExcelService:
         """
         if self.worksheet is None:
             raise RuntimeError("尚未載入 Excel")
-        self.ensure_writable()
+        self._prepare_write()
         row = excel_row
         if document_number is not None:
             row = self.resolve_row_for(excel_row, document_number)
@@ -600,7 +656,7 @@ class ExcelService:
     def delete_record(self, excel_row: int) -> None:
         if self.worksheet is None:
             raise RuntimeError("尚未載入 Excel")
-        self.ensure_writable()
+        self._prepare_write()
         BackupService(self.file_path).create_backup()
         for fld in FIELD_ORDER:
             c = self.column_map.get(fld)
@@ -714,6 +770,12 @@ class ExcelService:
             raise ExcelLockedError(
                 f"無法寫入 Excel：{os.path.basename(self.file_path)} "
                 "可能正在 Microsoft Excel 中開啟，請關閉後重試。") from exc
+        # R3：這次寫入是「我們自己」造成的變更；寫完立即更新基準 mtime，
+        # 否則同一份 workbook 後續的寫入會被誤判為外部修改而遭擋下。
+        try:
+            self.loaded_mtime = os.path.getmtime(self.file_path)
+        except OSError:                      # pragma: no cover - 防禦性
+            self.loaded_mtime = None
 
     def close(self):
         try:

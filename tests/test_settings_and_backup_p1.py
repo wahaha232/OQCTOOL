@@ -193,3 +193,115 @@ def test_cleanup_failure_does_not_raise(tmp_path, monkeypatch):
     monkeypatch.setattr(os, "remove", boom)
     out = svc.create_backup()                # 不應拋出
     assert out is not None
+
+
+# --------------------------------------------------------------------- #
+# R2：備份清理的前綴碰撞（prefix collision）
+# --------------------------------------------------------------------- #
+def _make_sibling(tmp_path, name: str) -> str:
+    """在同一資料夾建立另一支同前綴的 Excel（模擬 OQC 與 OQC_2025）。"""
+    p = str(tmp_path / name)
+    with open(p, "wb") as f:
+        f.write(b"PK\x03\x04 other workbook")
+    return p
+
+
+def test_prune_backups_prefix_collision(tmp_path):
+    """R2 回歸：清理 OQC.xlsx 的備份時，不得刪除 OQC_2025.xlsx 的備份。
+
+    舊版用 startswith(stem) 判斷，OQC_2025_... 會被誤認為 OQC 的備份。
+    """
+    bdir = str(tmp_path / "backup")
+    os.makedirs(bdir, exist_ok=True)
+    src = _make_source(tmp_path)                    # oqc.xlsx
+    sibling = _make_sibling(tmp_path, "oqc_2025.xlsx")
+
+    # 兩個不同來源檔、各自已有的備份（檔名樣式互為前綴）
+    other_backups = [
+        "oqc_2025_20260101_080000_001.xlsx",
+        "oqc_2025_20260102_080000_001.xlsx",
+        "oqc_2025_20260103_080000_001.xlsx",
+    ]
+    for name in other_backups:
+        with open(os.path.join(bdir, name), "wb") as f:
+            f.write(b"sibling backup")
+
+    svc = BackupService(src, bdir, keep=2)
+    for _ in range(4):
+        svc.create_backup()                         # 產生 oqc_YYYYMMDD_...xlsx
+
+    names = _backups_of(bdir)
+    # 自己的備份被裁到 2 份
+    assert len([n for n in names if n not in other_backups]) == 2
+    # 兄弟檔的備份 3 份全部保留（不會被誤刪）
+    for name in other_backups:
+        assert name in names, f"誤刪了非本檔的備份: {name}"
+    assert os.path.exists(sibling)                  # 兄弟檔本身存活
+    assert os.path.exists(src)
+
+
+def test_prune_never_removes_source_by_prefix(tmp_path):
+    """R2：同名樣式的正式來源檔（如 oqc_2025.xlsx）不得被當成備份刪除。"""
+    bdir = str(tmp_path / "backup")
+    os.makedirs(bdir, exist_ok=True)
+    src = _make_source(tmp_path)                    # oqc.xlsx
+    sibling = _make_sibling(tmp_path, "oqc_2025.xlsx")
+
+    svc = BackupService(src, bdir, keep=1)
+    for _ in range(3):
+        svc.create_backup()
+
+    assert os.path.exists(sibling)                  # 未被列入清理
+    assert os.path.exists(src)
+
+
+def test_prune_keep_one_keeps_exactly_one(tmp_path):
+    """R2：keep=1 時不得清成 0 份（最新那份一定要留）。"""
+    src = _make_source(tmp_path)
+    bdir = str(tmp_path / "backup")
+    svc = BackupService(src, bdir, keep=1)
+    last = None
+    for _ in range(5):
+        last = svc.create_backup()
+
+    names = _backups_of(bdir)
+    assert len(names) == 1                          # 恰好留 1 份
+    assert last is not None
+    assert os.path.basename(last) in names          # 且是剛建立的那份
+
+
+def test_prune_orders_by_filename_not_mtime(tmp_path):
+    """R2：排序依檔名時間戳，而非 mtime（copy2 會保留來源檔時間）。
+
+    以未來時間戳的備份檔為基準，建立 4 份（含本次新備份），keep=3。
+    若誤用 mtime 排序，「最舊」那份（mtime 被設成最新）會被留下，
+    正確行為應依檔名時間戳刪掉它。
+    """
+    src = _make_source(tmp_path)
+    bdir = str(tmp_path / "backup")
+    svc = BackupService(src, bdir, keep=3)
+
+    # 未來的時間戳 → 一定比本次新備份(現在時間)新，排序才有可預期基準
+    names_created = ["oqc_20990101_080000_001.xlsx",
+                     "oqc_20990201_080000_001.xlsx",
+                     "oqc_20990301_080000_001.xlsx"]
+    for name in names_created:
+        with open(os.path.join(bdir, name), "wb") as f:
+            f.write(b"payload")
+    sibling_newest = "oqc_20990401_080000_001.xlsx"
+    with open(os.path.join(bdir, sibling_newest), "wb") as f:
+        f.write(b"payload")
+
+    oldest_name = names_created[0]
+    # 讓「最舊」那份的 mtime 變成最新，測出是否誤用 mtime 排序
+    os.utime(os.path.join(bdir, oldest_name), (9_000_000_000, 9_000_000_000))
+
+    svc.create_backup()                             # 觸發清理（共 5 份 → 留 3）
+    names = _backups_of(bdir)
+
+    # 依檔名時間戳：本次新備份(2026) 與 20990101 最舊 → 兩者被刪
+    assert oldest_name not in names                 # 不得因 mtime 最新而留存
+    assert "oqc_20990201_080000_001.xlsx" in names
+    assert "oqc_20990301_080000_001.xlsx" in names
+    assert sibling_newest in names                  # 檔名時間戳最新的必留
+    assert len(names) == 3

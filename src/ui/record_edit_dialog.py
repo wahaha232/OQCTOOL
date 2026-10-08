@@ -17,6 +17,7 @@ from src.models.oqc_record import OQCRecord
 from src.services import company_detector as cd
 from src.services import validation_service as vs
 from src.services.excel_service import (ExcelLockedError,
+                                        ExcelSourceChangedError,
                                         RecordRowMismatchError)
 from src.ui.app_context import AppContext
 from src.ui.widgets import NumberBox, SafeDateEdit
@@ -270,13 +271,19 @@ class RecordEditDialog(QDialog):
             svc.load()
             if self.context.settings.get_bool("auto_add_columns", True):
                 svc.ensure_optional_columns()   # 需求 5：缺欄自動補上
-            svc.update_record(newrec.excel_row, newrec)
+            svc.update_record(newrec.excel_row, newrec,
+                              expected_doc=self.original_doc)
             svc.close()
         except ExcelLockedError as exc:
             QMessageBox.warning(self, "無法寫入", str(exc))
             return
         except RecordRowMismatchError as exc:
             QMessageBox.warning(self, "資料已變動", str(exc))
+            self.context.reload()
+            return
+        except ExcelSourceChangedError as exc:
+            # R3：檔案在編輯期間被其他程式修改 → 不覆蓋，重新載入最新資料
+            QMessageBox.warning(self, "Excel 已被修改", str(exc))
             self.context.reload()
             return
         except Exception as exc:

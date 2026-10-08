@@ -22,6 +22,8 @@ dist/
 logs/
 *.log
 config/settings.json
+# live_final_state_check.py 每次執行輸出的機器本機狀態快照
+tests/_state.json
 
 # ------------------------------------------------------------------
 #  暫存 / 備份

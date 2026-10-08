@@ -22,6 +22,7 @@ import pytest                                     # noqa: E402
 
 from src.models.oqc_record import OQCRecord       # noqa: E402
 from src.services.excel_service import (ExcelService,          # noqa: E402
+                                        ExcelSourceChangedError,
                                         RecordRowMismatchError)
 
 HEADERS = ["月份", "日期", "客戶名稱", "公司", "出通單號", "出口/國內",
@@ -258,3 +259,174 @@ def test_no_document_number_aborts(tmp_path):
     with pytest.raises(RecordRowMismatchError):
         svc.update_record(2, _record(""))
     svc.close()
+
+
+# --------------------------------------------------------------------- #
+# R1：修改出通單號（expected_doc = 編輯前的原始單號）
+# --------------------------------------------------------------------- #
+def test_update_changes_document_number(book):
+    """R1 回歸：把單號 DOC-A 改成 DOC-NEW 必須成功，且寫入後為新單號。
+
+    身分驗證須用「編輯前的原始單號」，否則原列單號(舊值)一定不符，
+    再用新單號全表搜尋也找不到 → 會誤判為列號不符而拒絕。
+    """
+    path, _ = book
+    svc = ExcelService(path, "NEW")
+    svc.load()
+    rec = svc.find_by_document("DOC-A")
+    row = rec.excel_row
+    original_doc = rec.document_number          # DOC-A（編輯前）
+    assert original_doc == "DOC-A"
+
+    rec.document_number = "DOC-NEW"             # 使用者改單號
+    svc.update_record(row, rec, expected_doc=original_doc)
+    svc.close()
+
+    svc2 = ExcelService(path, "NEW")
+    svc2.load()
+    again = svc2.find_by_document("DOC-NEW")
+    assert again is not None                    # Excel 最終單號 = DOC-NEW
+    assert again.excel_row == row               # 就地更新，未新增/位移
+    assert svc2.find_by_document("DOC-A") is None
+    assert len(svc2.read_all()) == 3            # 列數不變
+    svc2.close()
+
+
+def test_update_doc_change_aborts_on_row_mismatch(book):
+    """R1：改單號時身分驗證仍必須有效——原單號列已消失 → 不得寫入。"""
+    path, _ = book
+    svc = ExcelService(path, "NEW")
+    svc.load()
+    rec = svc.find_by_document("DOC-A")
+    row = rec.excel_row
+    original_doc = rec.document_number          # DOC-A
+
+    # 外部把該列單號改掉 → 原始單號已找不到，無法確認身分
+    _rewrite_cells(path, [(row, DOC_COL, "DOC-ZZZ")])
+    svc.load()
+
+    rec.document_number = "DOC-NEW"
+    before = _rows(path)
+    with pytest.raises(RecordRowMismatchError):
+        svc.update_record(row, rec, expected_doc=original_doc)
+    svc.close()
+    assert _rows(path) == before                # 完全不寫入
+
+
+def test_update_doc_change_relocates_after_insert(book):
+    """R1：改單號＋外部插列 → 依原始單號重新定位到正確的新列號。"""
+    path, _ = book
+    svc = ExcelService(path, "NEW")
+    svc.load()
+    rec = svc.find_by_document("DOC-B")
+    stale_row = rec.excel_row
+    original_doc = rec.document_number          # DOC-B
+
+    _insert_row(path, 2)                        # DOC-B 整體下移一列
+    svc.load()
+
+    rec.document_number = "DOC-RENAMED"
+    svc.update_record(stale_row, rec, expected_doc=original_doc)
+    svc.close()
+
+    svc2 = ExcelService(path, "NEW")
+    svc2.load()
+    again = svc2.find_by_document("DOC-RENAMED")
+    assert again is not None
+    assert again.excel_row == stale_row + 1     # 寫入位移後的正確列
+    assert svc2.find_by_document("DOC-B") is None
+    svc2.close()
+
+
+def test_update_expected_doc_defaults_to_record_doc(book):
+    """未帶 expected_doc 時，沿用舊行為（用 record 的單號驗證身分）。"""
+    path, _ = book
+    svc = ExcelService(path, "NEW")
+    svc.load()
+    rec = svc.find_by_document("DOC-C")
+    rec.customer = "預設參數"
+    svc.update_record(rec.excel_row, rec)       # 不帶 expected_doc
+    svc.close()
+
+    svc2 = ExcelService(path, "NEW")
+    svc2.load()
+    assert svc2.find_by_document("DOC-C").customer == "預設參數"
+    svc2.close()
+
+
+# --------------------------------------------------------------------- #
+# R3：Excel 外部修改保護（mtime guard）
+# --------------------------------------------------------------------- #
+def test_write_mtime_guard(book):
+    """R3：載入後檔案被外部修改 → 寫入被拒絕，且原檔未被覆蓋。"""
+    path, _ = book
+    svc = ExcelService(path, "NEW")
+    svc.load()
+    rec = svc.find_by_document("DOC-B")
+
+    # 模擬外部程式存檔（明確拉開 mtime，不依賴 sleep）
+    stat = os.stat(path)
+    os.utime(path, (stat.st_atime, stat.st_mtime + 10))
+
+    before = _rows(path)
+    with pytest.raises(ExcelSourceChangedError):
+        svc.update_record(rec.excel_row, rec)
+    svc.close()
+    assert _rows(path) == before                # 外部修改未被覆蓋
+
+
+def _utime_offset(path: str, offset: float):
+    """以明確時間位移改寫 mtime（避免 sleep 造成脆弱測試）。"""
+    stat = os.stat(path)
+    os.utime(path, (stat.st_atime, stat.st_mtime + offset))
+
+
+def test_add_record_blocked_when_file_changed(book):
+    """R3 覆蓋新增路徑：外部修改後不得新增列。"""
+    path, _ = book
+    svc = ExcelService(path, "NEW")
+    svc.load()
+    _utime_offset(path, 10)
+
+    before = _rows(path)
+    with pytest.raises(ExcelSourceChangedError):
+        svc.add_record(_record("DOC-NEW"))
+    svc.close()
+    assert _rows(path) == before
+
+
+def test_soft_delete_blocked_when_file_changed(book):
+    """R3 覆蓋軟刪除路徑：外部修改後不得標記 DEL。"""
+    path, _ = book
+    svc = ExcelService(path, "NEW")
+    svc.load()
+    rec = svc.find_by_document("DOC-B")
+    _utime_offset(path, 10)
+
+    with pytest.raises(ExcelSourceChangedError):
+        svc.soft_delete_record(rec.excel_row, rec.document_number)
+    svc.close()
+
+    wb = openpyxl.load_workbook(path)
+    header = [c.value for c in wb["NEW"][1]]
+    wb.close()
+    assert "刪除註記" not in header             # 完全未動到檔案
+
+
+def test_write_allowed_after_reload(book):
+    """R3：外部修改後只要重新載入，即可正常寫入。"""
+    path, _ = book
+    svc = ExcelService(path, "NEW")
+    svc.load()
+    _utime_offset(path, 10)
+    svc.load()                                  # 重新載入 → 取用最新 mtime
+
+    rec = svc.find_by_document("DOC-B")
+    rec.customer = "重新載入後可寫"
+    svc.update_record(rec.excel_row, rec)       # 不應拋出
+    svc.close()
+
+    svc2 = ExcelService(path, "NEW")
+    svc2.load()
+    assert svc2.find_by_document("DOC-B").customer == "重新載入後可寫"
+    svc2.close()
