@@ -41,6 +41,7 @@ class SettingsManager:
     def __init__(self, file_path: str | None = None):
         self.file_path = file_path or default_config_path()
         self.data = dict(DEFAULTS)
+        self._saved_snapshot: str | None = None
         self.load()
 
     def load(self):
@@ -52,11 +53,49 @@ class SettingsManager:
                     self.data.update(stored)
             except (json.JSONDecodeError, OSError):
                 pass
+        self._saved_snapshot = self._serialize()
 
-    def save(self):
-        os.makedirs(os.path.dirname(self.file_path), exist_ok=True)
-        with open(self.file_path, "w", encoding="utf-8") as f:
-            json.dump(self.data, f, ensure_ascii=False, indent=2)
+    def _serialize(self) -> str:
+        return json.dumps(self.data, ensure_ascii=False, indent=2, sort_keys=True)
+
+    def save(self, force: bool = False) -> bool:
+        """原子寫入 settings.json；內容未變時不寫檔。
+
+        為什麼要原子寫入：
+        直接 open(...,"w") 會先截斷原檔再寫入，若此時斷電/當機，
+        使用者會得到一個「空的或不完整」的 settings.json，所有偏好遺失。
+        改為：寫入同目錄暫存檔 → 內容 fsync 落地 → os.replace() 原子替換，
+        任何中斷都只會影響暫存檔，正式檔永遠是完整可解析的 JSON。
+
+        為什麼要跳過未變更的存檔：
+        `AppContext.reload()` 於每次自動刷新 tick 都會呼叫 save()，
+        但大多數字串內容根本沒變；每次 tick 都寫檔只是白白磨損磁碟與
+        製造 I/O。內容相同時直接回 False（代表「未寫入」）。
+
+        回傳 True = 有實際寫入；False = 內容未變、略過。
+        """
+        payload = self._serialize()
+        if not force and payload == self._saved_snapshot:
+            return False
+        directory = os.path.dirname(self.file_path)
+        os.makedirs(directory, exist_ok=True)
+        tmp_path = f"{self.file_path}.tmp"
+        try:
+            with open(tmp_path, "w", encoding="utf-8") as f:
+                f.write(payload)
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(tmp_path, self.file_path)
+        except OSError:
+            # 寫入失敗不得讓呼叫端崩潰；清掉半成品暫存檔後放棄本次寫入。
+            try:
+                if os.path.exists(tmp_path):
+                    os.remove(tmp_path)
+            except OSError:
+                pass
+            return False
+        self._saved_snapshot = payload
+        return True
 
     def get(self, key: str, default=None):
         return self.data.get(key, default)

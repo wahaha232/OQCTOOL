@@ -1,4 +1,4 @@
-"""
+﻿"""
 ExcelService
 ============
 唯一正式資料來源 = 指定的 Excel 檔案(提示詞 §2/§3/§19-28/§49/§51)。
@@ -21,8 +21,7 @@ from datetime import date, datetime
 import openpyxl
 
 from src.models.oqc_record import OQCRecord
-from src.services.backup_service import (BackupService,
-                                         KEEP_BACKUPS_FOREVER)
+from src.services.backup_service import BackupService
 from src.utils import helpers
 from src.utils.logger import get_logger
 
@@ -160,7 +159,9 @@ class ExcelService:
                         found[field] = c
                         break
         self.column_map = found
-        log.info("工作表 [%s] 欄位對應: %s", self.sheet_name, found)
+        # 欄位對應屬「正常操作不需要」的診斷細節 → DEBUG，
+        # 讓 INFO 只保留 startup / 寫入 / 刪除 / 備份 / 錯誤等真正有用的訊息。
+        log.debug("工作表 [%s] 欄位對應: %s", self.sheet_name, found)
     # ------------------------------------------------------------------ #
     # 讀取
     # ------------------------------------------------------------------ #
@@ -380,13 +381,12 @@ class ExcelService:
             self.close()
             return []
         if backup:
-            BackupService(self.file_path,
-                          keep=KEEP_BACKUPS_FOREVER).create_backup()
+            BackupService(self.file_path).create_backup()
         added = self.ensure_optional_columns()
         if added:
             self._store()
-            log.info("已在工作表 [%s] 自動補欄: %s",
-                     self.sheet_name, "、".join(added))
+            log.debug("已在工作表 [%s] 自動補欄: %s",
+                      self.sheet_name, "、".join(added))
         self.close()
         return added
 
@@ -427,14 +427,13 @@ class ExcelService:
             self.close()
             return []
         if backup:
-            BackupService(self.file_path,
-                          keep=KEEP_BACKUPS_FOREVER).create_backup()
+            BackupService(self.file_path).create_backup()
         col = self.ensure_created_at_column()
         added = [CREATED_AT_HEADER] if col else []
         if added:
             self._store()
-            log.info("已在工作表 [%s] 補上「%s」欄(第 %d 欄)",
-                     self.sheet_name, CREATED_AT_HEADER, col)
+            log.debug("已在工作表 [%s] 補上「%s」欄(第 %d 欄)",
+                      self.sheet_name, CREATED_AT_HEADER, col)
         self.close()
         return added
 
@@ -524,7 +523,7 @@ class ExcelService:
         if self.worksheet is None:
             raise RuntimeError("尚未載入 Excel")
         self.ensure_writable()
-        BackupService(self.file_path, keep=KEEP_BACKUPS_FOREVER).create_backup()
+        BackupService(self.file_path).create_backup()
         # 登錄時間：新增時自動以「按下儲存的當下」記錄(呼叫端未帶才補)
         if record.created_at is None and not (record.created_at_text or "").strip():
             record.created_at = datetime.now()
@@ -547,7 +546,7 @@ class ExcelService:
         self.ensure_writable()
         # 寫入前驗證：此列是否仍為同一筆(防止 Excel 被外部插列/排序後改錯列)
         row = self.resolve_row_for(excel_row, record.document_number)
-        BackupService(self.file_path, keep=KEEP_BACKUPS_FOREVER).create_backup()
+        BackupService(self.file_path).create_backup()
         self._write_record_at(record, row, copy_from=row)
         self._store()
         log.info("更新列 %d: %s (公司=%s, 登錄=%s)", row,
@@ -590,7 +589,7 @@ class ExcelService:
         row = excel_row
         if document_number is not None:
             row = self.resolve_row_for(excel_row, document_number)
-        BackupService(self.file_path, keep=KEEP_BACKUPS_FOREVER).create_backup()
+        BackupService(self.file_path).create_backup()
         col = self._ensure_delete_marker_col()
         if col:
             stamp = datetime.now().strftime("%Y/%m/%d")
@@ -602,7 +601,7 @@ class ExcelService:
         if self.worksheet is None:
             raise RuntimeError("尚未載入 Excel")
         self.ensure_writable()
-        BackupService(self.file_path, keep=KEEP_BACKUPS_FOREVER).create_backup()
+        BackupService(self.file_path).create_backup()
         for fld in FIELD_ORDER:
             c = self.column_map.get(fld)
             if c:

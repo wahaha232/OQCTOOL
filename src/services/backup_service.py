@@ -5,7 +5,8 @@ BackupService
 新增/修改/刪除(即每次「寫入主 Excel」)前將整支主檔複製一份至 backup/ 。
 
 保留策略：keep=0 (KEEP_BACKUPS_FOREVER) = 每個版本都獨立累積、永不刪除；keep>0 =
-保留最近 keep 份、超出刪除最舊。程式內每次寫入皆以 keep=0 建立，確保能回溯歷史。
+保留最近 keep 份、超出刪除最舊。程式內寫入時採「呼叫端傳入的 keep」，
+未指定時退回 settings 的 keep_backups（預設 30），避免備份無限累積。
 """
 from __future__ import annotations
 
@@ -15,17 +16,35 @@ from datetime import datetime
 
 from src.utils.logger import get_logger
 
-# keep=0 代表「永不刪除、全部保留」(程式寫入之預設)。
+# keep=0 代表「永不刪除、全部保留」。僅在呼叫端明確要求時使用。
 KEEP_BACKUPS_FOREVER = 0
+# 未指定 keep 時的預設保留份數（與 settings DEFAULTS 的 keep_backups 一致）。
+DEFAULT_KEEP_BACKUPS = 30
 log = get_logger("backup")
+
+
+def settings_keep_backups() -> int:
+    """讀取設定檔的 keep_backups（預設 30）。
+
+    為什麼不直接在服務層 import SettingsManager：
+    BackupService 是純檔案服務，不應依賴 UI 設定模組；此處以最小方式
+    取得使用者設定，且任何讀取失敗都退回預設值，不影響備份流程。
+    """
+    try:
+        from src.utils.settings_manager import SettingsManager
+        return SettingsManager().get_int("keep_backups", DEFAULT_KEEP_BACKUPS)
+    except Exception:                       # pragma: no cover - 防禦性
+        return DEFAULT_KEEP_BACKUPS
 
 
 class BackupService:
     def __init__(self, source_path: str, backup_dir: str | None = None,
-                 keep: int = KEEP_BACKUPS_FOREVER):
+                 keep: int | None = None):
         self.source_path = source_path
         self.backup_dir = backup_dir or self._default_backup_dir(source_path)
-        # keep: 0 = 全留永不刪；>0 = 只留最近 keep 份。
+        # keep: None = 依 settings.keep_backups；0 = 全留永不刪；>0 = 只留最近 keep 份。
+        if keep is None:
+            keep = settings_keep_backups()
         self.keep = max(0, int(keep))
         os.makedirs(self.backup_dir, exist_ok=True)
 

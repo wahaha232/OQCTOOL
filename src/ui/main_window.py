@@ -7,7 +7,6 @@
 """
 from __future__ import annotations
 
-import os
 from datetime import date
 
 from PySide6.QtCore import QEvent, QRect, Qt, QTimer
