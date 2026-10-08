@@ -101,7 +101,7 @@ class SettingsManager:
             try:
                 for name in os.listdir(d):
                     low = name.lower()
-                    if (("oqc" in low and name.endswith((".xlsx", ".xlsm")))
+                    if (("oqc" in low and name.endswith(".xlsx"))
                             or name.startswith("OQC紀錄表")):
                         p = os.path.join(d, name)
                         if os.path.isfile(p) and os.path.abspath(p) not in seen:

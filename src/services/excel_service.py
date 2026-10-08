@@ -62,6 +62,15 @@ class ExcelLockedError(Exception):
     """檔案被 Excel 或其他程式鎖定時拋出。"""
 
 
+class RecordRowMismatchError(Exception):
+    """快取列號與 Excel 現況不符、且無法安全重新定位時拋出。
+
+    情境：畫面讀取後，使用者(或他人)在 Excel 手動插列/排序/刪列，
+    使得 OQCRecord.excel_row 指向的已不是同一筆資料。
+    此時**絕不直接寫入**，以免靜默改錯列。
+    """
+
+
 class ExcelService:
     def __init__(self, file_path: str, sheet_name: str | None = None):
         self.file_path = file_path
@@ -488,6 +497,65 @@ class ExcelService:
         return last_row + 1
 
     # ------------------------------------------------------------------ #
+    # 寫入前定位驗證（防止 Excel 被外部插列/排序後「改錯列」）
+    # ------------------------------------------------------------------ #
+    def _doc_at_row(self, row: int) -> str:
+        """讀取指定列目前的出通單號（供寫入前比對用）。"""
+        ws = self.worksheet
+        col = self.column_map.get("document_number")
+        if ws is None or not col:
+            return ""
+        return str(ws.cell(row=row, column=col).value or "").strip()
+
+    def _rows_with_document(self, document_number: str) -> list[int]:
+        """掃描工作表，回傳所有「出通單號 == document_number」的列號。"""
+        ws = self.worksheet
+        col = self.column_map.get("document_number")
+        target = helpers.clean_text(document_number, upper=True)
+        if ws is None or not col or not target:
+            return []
+        hits: list[int] = []
+        for r in range(self.header_row + 1, ws.max_row + 1):
+            raw = ws.cell(row=r, column=col).value
+            if helpers.clean_text(str(raw or "").strip(), upper=True) == target:
+                hits.append(r)
+        return hits
+
+    def resolve_row_for(self, excel_row: int | None,
+                        document_number: str) -> int:
+        """寫入前確認 excel_row 仍指向同一筆資料，回傳可安全寫入的列號。
+
+        - 該列單號與 document_number 相同 → 直接用原列號。
+        - 不同 → 依單號在整張表重新定位：
+            找到「剛好一筆」→ 回傳該列號（列被插/刪/排序後仍能命中）。
+            找不到、或出現多筆 → 丟出 RecordRowMismatchError，中止寫入。
+        絕不在無法確認身分時寫入。
+        """
+        doc = (document_number or "").strip()
+        if not doc:
+            raise RecordRowMismatchError(
+                "此筆紀錄沒有出通單號，無法在寫入前確認目標列，已中止操作。")
+
+        if excel_row and self._doc_at_row(excel_row) == doc:
+            return excel_row
+
+        hits = self._rows_with_document(doc)
+        if len(hits) == 1:
+            if excel_row != hits[0]:
+                log.warning("列號變動：單號 %s 由列 %s 重新定位至列 %d",
+                            doc, excel_row, hits[0])
+            return hits[0]
+        if not hits:
+            raise RecordRowMismatchError(
+                f"在 Excel 中找不到出通單號「{doc}」的資料列。\n"
+                "可能該筆已被他人刪除或修改；為避免寫錯資料，"
+                "已中止本次操作。\n請重新整理後再試。")
+        raise RecordRowMismatchError(
+            f"Excel 中有多筆出通單號「{doc}」（列 {hits}），"
+            "無法確定要修改哪一列。\n為避免寫錯資料，已中止本次操作。\n"
+            "請先在 Excel 確認單號後再試。")
+
+    # ------------------------------------------------------------------ #
     # 新增 / 修改 / 刪除(確認未鎖定→備份→寫入→儲存)
     # ------------------------------------------------------------------ #
     def add_record(self, record: OQCRecord) -> int:
@@ -515,10 +583,12 @@ class ExcelService:
         if self.worksheet is None:
             raise RuntimeError("尚未載入 Excel")
         self.ensure_writable()
+        # 寫入前驗證：此列是否仍為同一筆(防止 Excel 被外部插列/排序後改錯列)
+        row = self.resolve_row_for(excel_row, record.document_number)
         BackupService(self.file_path, keep=KEEP_BACKUPS_FOREVER).create_backup()
-        self._write_record_at(record, excel_row, copy_from=excel_row)
+        self._write_record_at(record, row, copy_from=row)
         self._store()
-        log.info("更新列 %d: %s (公司=%s, 登錄=%s)", excel_row,
+        log.info("更新列 %d: %s (公司=%s, 登錄=%s)", row,
                  record.document_number, record.company,
                  helpers.format_created_at(record.created_at, "-"))
 
@@ -544,21 +614,27 @@ class ExcelService:
             self.column_map["deleted"] = col
         return col
 
-    def soft_delete_record(self, excel_row: int) -> None:
+    def soft_delete_record(self, excel_row: int,
+                           document_number: str | None = None) -> None:
         """軟刪除：確認未鎖定→備份→在「刪除註記」欄該列標記 DEL:yyyy/mm/dd。
 
         資料列其餘欄位與版式完全保留；由 read_all 依標記自動排除該列。
+        帶入 document_number 時，會先驗證該列仍為同一筆（見 resolve_row_for），
+        避免 Excel 被外部插列/排序後標記到錯誤的列。
         """
         if self.worksheet is None:
             raise RuntimeError("尚未載入 Excel")
         self.ensure_writable()
+        row = excel_row
+        if document_number is not None:
+            row = self.resolve_row_for(excel_row, document_number)
         BackupService(self.file_path, keep=KEEP_BACKUPS_FOREVER).create_backup()
         col = self._ensure_delete_marker_col()
         if col:
             stamp = datetime.now().strftime("%Y/%m/%d")
-            self.worksheet.cell(row=excel_row, column=col).value = f"DEL:{stamp}"
+            self.worksheet.cell(row=row, column=col).value = f"DEL:{stamp}"
         self._store()
-        log.info("軟刪除列 %d (標記 DEL:%s)", excel_row, datetime.now().strftime("%Y/%m/%d"))
+        log.info("軟刪除列 %d (標記 DEL:%s)", row, datetime.now().strftime("%Y/%m/%d"))
 
     def delete_record(self, excel_row: int) -> None:
         if self.worksheet is None:

@@ -17,7 +17,8 @@ from PySide6.QtWidgets import QWidget
 from src.models.oqc_record import OQCRecord
 from src.services import company_detector as cd
 from src.services import validation_service as vs
-from src.services.excel_service import ExcelLockedError
+from src.services.excel_service import (ExcelLockedError,
+                                        RecordRowMismatchError)
 from src.ui.app_context import AppContext
 from src.ui.widgets import NumberBox, SafeDateEdit
 from src.utils import helpers
@@ -274,6 +275,10 @@ class RecordEditDialog(QDialog):
             svc.close()
         except ExcelLockedError as exc:
             QMessageBox.warning(self, "無法寫入", str(exc))
+            return
+        except RecordRowMismatchError as exc:
+            QMessageBox.warning(self, "資料已變動", str(exc))
+            self.context.reload()
             return
         except Exception as exc:
             QMessageBox.critical(self, "儲存錯誤",

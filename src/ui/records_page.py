@@ -18,7 +18,8 @@ from PySide6.QtWidgets import (QApplication, QComboBox, QFileDialog, QHBoxLayout
                                QWidget)
 
 from src.services import company_detector as cd
-from src.services.excel_service import ExcelLockedError
+from src.services.excel_service import (ExcelLockedError,
+                                        RecordRowMismatchError)
 from src.models.oqc_record import OQCRecord
 from src.ui.app_context import AppContext
 from src.ui.widgets import autosize, fill_row, setup_table
@@ -239,10 +240,15 @@ class RecordsPage(QWidget):
         try:
             svc = self.context.make_service()
             svc.load()
-            svc.soft_delete_record(rec.excel_row)
+            svc.soft_delete_record(rec.excel_row, rec.document_number)
             svc.close()
         except ExcelLockedError as exc:
             QMessageBox.warning(self, "無法刪除", str(exc))
+            return
+        except RecordRowMismatchError as exc:
+            QMessageBox.warning(self, "資料已變動", str(exc))
+            self.context.reload()
+            self.refresh_data()
             return
         except Exception as exc:
             log.error("刪除失敗: %s", exc)

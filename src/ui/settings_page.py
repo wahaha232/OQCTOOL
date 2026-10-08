@@ -188,13 +188,23 @@ class SettingsPage(QWidget):
                      if self.context.excel_path else (suggested[0] if suggested else ""))
         path, _ = QFileDialog.getOpenFileName(
             self, "選擇 OQC Excel", start_dir or "",
-            "Excel 檔案 (*.xlsx *.xlsm);;所有檔案 (*.*)")
-        if path:
-            self.file_lbl.setText(path)
-            ctx = self.context
-            ctx.configure(path)
-            self.load_sheets()
-            self.reload_all()
+            "Excel 活頁簿 (*.xlsx);;所有檔案 (*.*)")
+        if not path:
+            return
+        # 明確拒絕 .xlsm：openpyxl 未以 keep_vba 載入，存回會清除所有巨集，
+        # 因此不支援含 VBA 的活頁簿，避免使用者無聲遺失巨集。
+        if os.path.splitext(path)[1].lower() == ".xlsm":
+            QMessageBox.warning(
+                self, "不支援 .xlsm",
+                "本工具不支援含巨集(.xlsm)的活頁簿。\n\n"
+                "若繼續使用，儲存時會清除該檔案中的所有 VBA 巨集。\n"
+                "請先在 Excel 中「另存新檔」為 .xlsx 後再選擇。")
+            return
+        self.file_lbl.setText(path)
+        ctx = self.context
+        ctx.configure(path)
+        self.load_sheets()
+        self.reload_all()
 
     def load_sheets(self):
         from src.services.excel_service import ExcelService
