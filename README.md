@@ -73,8 +73,7 @@ make_portable.bat
 OQCTOOL/
 ├─ main.py                     啟動
 ├─ requirements.txt
-├─ build.bat                   打包
-├─ make_portable.bat           一鍵免安裝版
+├─ make_portable.bat           一鍵打包 + 免安裝版（唯一的建置流程）
 ├─ bump_version.bat            進版（改版必跑）
 ├─ config/settings.json        偏好(Excel路徑等)
 ├─ src/
@@ -244,12 +243,16 @@ python main.py
 若手機熱點已開啟、筆電（Win11）卻連不上或連上不能上網，已提供診斷／修復工具：
 
 ```bat
-tools\fix_hotspot.bat              REM 只診斷
-tools\fix_hotspot.bat -Fix         REM 診斷 + 修復（自動提權）
-tools\fix_hotspot.bat -Fix -Psk 你的熱點密碼
+tools\archive\fix_hotspot.bat              REM 只診斷
+tools\archive\fix_hotspot.bat -Fix         REM 診斷 + 修復（自動提權）
+tools\archive\fix_hotspot.bat -Fix -Psk 你的熱點密碼
 ```
 
-支援以 USB 偵錯（adb）交叉檢查手機側熱點設定。詳見 [tools/README_hotspot.md](tools/README_hotspot.md)。
+支援以 USB 偵錯（adb）交叉檢查手機側熱點設定。詳見
+[tools/archive/README_hotspot.md](tools/archive/README_hotspot.md)。
+
+> 此工具與 OQC 登打功能無關（純 Windows 網路環境診斷），已移入
+> `tools/archive/` 與主要建置流程分開，避免混淆。
 
 > 實測案例：熱點 SSID 含**中文＋全形標點**（例如「哈哈哈！你沒有網路」）時，
 > Windows 的 SSID 比對／`netsh wlan connect` 極易失敗，導致「看得到熱點、輸入密碼也連不上」。
@@ -297,7 +300,7 @@ python tests/_verify_runtime_date_guard.py "dist\OQC攜帶版\OQC紀錄表登打
 先以「正式 Excel 副本」在貴司環境實測新增/修改/刪除確實寫到對的列後再打包：
 
 ```
-build.bat
+make_portable.bat
 ```
 
 產物：

@@ -384,11 +384,13 @@ class EntryPage(QWidget):
             rec.company = chosen
 
         # 讀取既有單號以供重複檢查
+        # 注意：這裡刻意「不要」在此先 svc.close()；接著的寫入必須沿用同一份
+        # 已載入的 workbook，否則會為了檢查重複再多開一次整個 Excel
+        # （3000 列實測約 1.3 秒，等於每次儲存都白等一次）。
         try:
             svc = ctx.make_service()
             svc.load()
             existing = svc.all_document_numbers()
-            svc.close()
         except Exception as exc:
             QMessageBox.warning(self, "無法讀取 Excel",
                                 f"無法讀取 Excel：{exc}\n請確認已在［設定］選擇正確的檔案。")
@@ -399,6 +401,7 @@ class EntryPage(QWidget):
                                       existing_document_numbers=existing)
         if result.has_error:
             QMessageBox.warning(self, "無法儲存", result.error_text())
+            svc.close()
             return
         if result.warnings:
             reply = QMessageBox.question(
@@ -406,23 +409,25 @@ class EntryPage(QWidget):
                 f"{result.warnings[0]}\n\n仍要新增嗎？",
                 QMessageBox.Yes | QMessageBox.No)
             if reply != QMessageBox.Yes:
+                svc.close()
                 return
 
         # known 前綴：統一以判別結果寫入(上述 no_prefix 已用使用者選定之 rec.company)
         if det.status == "known":
             rec.company = det.company or rec.company
         try:
-            svc = ctx.make_service()
-            svc.load()
+            # 沿用上面已載入的 svc（不再重新 load 整個 Excel）
             self._ensure_quantity_columns(svc, ctx)
             svc.add_record(rec)
             svc.close()
         except ExcelLockedError as exc:
             log.error("Excel 鎖定: %s", exc)
+            svc.close()
             QMessageBox.warning(self, "無法寫入 Excel", str(exc))
             return
         except Exception as exc:
             log.error("儲存失敗: %s", exc)
+            svc.close()
             QMessageBox.critical(
                 self, "儲存錯誤",
                 "儲存失敗（你的輸入不會被清除）。\n可能原因：\n"
