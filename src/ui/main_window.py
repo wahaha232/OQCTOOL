@@ -1,0 +1,292 @@
+"""
+主視窗
+======
+左側導航欄 + QStackedWidget 5 個頁面(提示詞 §47 menu 對應)：
+首頁 / 快速登打 / 紀錄管理 / 統計分析 / 設定
+統一 reload Excel 後呼叫各頁 refresh_data。
+"""
+from __future__ import annotations
+
+import os
+from datetime import date
+
+from PySide6.QtCore import QEvent, QRect, Qt, QTimer
+from PySide6.QtGui import (QAction, QColor, QGuiApplication, QIcon, QPainter,
+                           QPixmap)
+from PySide6.QtWidgets import (QApplication, QFrame, QLabel, QHBoxLayout,
+                               QMainWindow, QMenu, QPushButton,
+                               QStackedWidget, QSystemTrayIcon, QVBoxLayout,
+                               QWidget)
+
+from src.ui.app_context import AppContext
+from src.ui.theme import apply_theme
+from src.ui.app_state import PAGES
+from src.version import version_text, version_with_date, window_title
+
+# P2-1：側欄寬度(縮短為 184px，讓內容區更寬；仍足夠容納「快速登打」等文字)
+SIDEBAR_WIDTH = 184
+# P2-4：預設視窗尺寸與最小尺寸，避免小視窗把卡片/表格壓壞
+DEFAULT_SIZE = (1120, 720)
+MIN_SIZE = (900, 600)
+
+# 2026/10：全域跨日守門員。首頁與快速登打頁各自有換日邏輯，但「程式開著
+# 過夜、隔天早上直接點『統計分析』或『紀錄管理』」時，這些頁面並不會自己
+# 察覺換日。由主視窗統一每 60 秒檢查一次系統日期，一發現跨日就廣播給各頁
+# （呼叫其 refresh_data），確保任一頁都看到新的一天。
+DAY_GUARD_MS = 60 * 1000
+
+
+class MainWindow(QMainWindow):
+    def __init__(self, context: AppContext, parent=None):
+        super().__init__(parent)
+        self.context = context
+        # 標題列帶版號：使用者截圖回報問題時可直接判斷版本(2026/10)。
+        self.setWindowTitle(window_title())
+        self.resize(*DEFAULT_SIZE)
+        self.setMinimumSize(*MIN_SIZE)      # P2-4：避免視窗過小造成內容擠壓
+
+        # 載入各頁
+        from src.ui.home_page import HomePage
+        from src.ui.entry_page import EntryPage
+        from src.ui.records_page import RecordsPage
+        from src.ui.statistics_page import StatisticsPage
+        from src.ui.settings_page import SettingsPage
+
+        self.home = HomePage(context)
+        self.entry = EntryPage(context)
+        self.records = RecordsPage(context)
+        self.stats = StatisticsPage(context)
+        self.settings_page = SettingsPage(context, on_theme_changed=self.set_dark)
+        self.pages = [self.home, self.entry, self.records, self.stats,
+                      self.settings_page]
+
+        central = QWidget()
+        outer = QHBoxLayout(central)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(0)
+
+        # --- 左側導航(P2-1：寬度/間距/active state/icon-label 精修) ---
+        sidebar = QFrame()
+        sidebar.setObjectName("Sidebar")
+        sidebar.setFixedWidth(SIDEBAR_WIDTH)
+        sb = QVBoxLayout(sidebar)
+        sb.setContentsMargins(10, 16, 10, 16)
+        sb.setSpacing(2)
+
+        brand = QLabel("OQC\n登打小幫手")
+        brand.setObjectName("Brand")
+        brand.setAlignment(Qt.AlignCenter)
+        brand.setWordWrap(False)
+        sb.addWidget(brand)
+
+        # 側欄版本標籤：讓使用者隨時看得到目前版本(不必點進［設定］)。
+        ver_lbl = QLabel(version_text())
+        ver_lbl.setObjectName("BrandVersion")
+        ver_lbl.setAlignment(Qt.AlignCenter)
+        ver_lbl.setToolTip(f"目前版本 {version_with_date()}")
+        sb.addWidget(ver_lbl)
+        self.version_lbl = ver_lbl
+        sb.addSpacing(8)
+
+        self._nav_buttons = []
+        for i, (name, icon) in enumerate(PAGES):
+            btn = QPushButton(f"{icon}  {name}")
+            btn.setObjectName("Nav")
+            btn.setCheckable(True)
+            btn.setCursor(Qt.PointingHandCursor)
+            btn.setToolTip(f"切換到「{name}」")
+            btn.clicked.connect(lambda _=False, idx=i: self.switch_page(idx))
+            sb.addWidget(btn)
+            self._nav_buttons.append(btn)
+        sb.addStretch(1)
+
+        spacer = QHBoxLayout()
+        spacer.setSpacing(6)
+        current_theme = self.context.settings.get("theme", "light")
+        light_btn = QPushButton("淺色"); dark_btn = QPushButton("深色")
+        for b, tip in ((light_btn, "切換為淺色主題"),
+                       (dark_btn, "切換為深色主題")):
+            b.setObjectName("ThemeBtn")
+            b.setCursor(Qt.PointingHandCursor)
+            b.setToolTip(tip)
+        light_btn.clicked.connect(lambda: self.set_dark("light"))
+        dark_btn.clicked.connect(lambda: self.set_dark("dark"))
+        spacer.addWidget(light_btn); spacer.addWidget(dark_btn)
+        sb.addLayout(spacer)
+        # 目前主題以按鈕標示(避免使用者在深色時找不到狀態)
+        self._theme_buttons = {"light": light_btn, "dark": dark_btn}
+        self._mark_active_theme(current_theme)
+
+        # --- Stack ---
+        self.stack = QStackedWidget()
+        for page in self.pages:
+            self.stack.addWidget(page)
+
+        outer.addWidget(sidebar)
+        outer.addWidget(self.stack, 1)
+        self.setCentralWidget(central)
+
+        # 狀態列右側固定顯示版號(常駐，不會被 showMessage 蓋掉)。
+        # 為什麼放這裡：跨日訊息、錯誤訊息都用 statusBar 顯示，若版號也走
+        # showMessage 會互相覆蓋；改用永久 widget 才能兩者並存。
+        self._version_status = QLabel(version_text())
+        self._version_status.setObjectName("Hint")
+        self._version_status.setToolTip(f"目前版本 {version_with_date()}")
+        self.statusBar().addPermanentWidget(self._version_status)
+
+        self.switch_page(0)
+        self._setup_system_tray()
+        self._setup_day_guard()
+
+    # ------------------------------------------------------------------ #
+    # 全域跨日守門員(2026/10)
+    # ------------------------------------------------------------------ #
+    def _setup_day_guard(self):
+        """每 DAY_GUARD_MS 檢查一次系統日期，跨日就通知所有頁面。"""
+        self._day_marker = date.today()
+        self._day_timer = QTimer(self)
+        self._day_timer.setTimerType(Qt.CoarseTimer)
+        self._day_timer.setInterval(DAY_GUARD_MS)
+        self._day_timer.timeout.connect(self.check_day_rollover)
+        self._day_timer.start()
+
+    def check_day_rollover(self) -> bool:
+        """跨日時刷新所有頁面；回傳是否真的發生跨日。
+
+        為什麼不只在首頁檢查：
+        使用者常見情境是「下班不關機，隔天早上直接切到統計分析」。統計分析
+        與紀錄管理頁讀的是 `context.current_records`（開機時載入的舊資料），
+        若不正重新載入，畫面上會是前一天的結果而不自知。
+
+        注意：這裡**只重新載入資料**，不強制把首頁的查詢區間搬到今天。
+        首頁的 `_check_day_rollover()` 會依「使用者原本是否停在舊的今天」
+        自行決定是否換日（手動查歷史日期時不該被硬拉走），兩者互不衝突。
+        """
+        today = date.today()
+        if today == self._day_marker:
+            return False
+        self._day_marker = today
+        self.context.reload()                  # 重新讀取 Excel(內部已吞例外)
+        self.refresh_all_pages()
+        self.statusBar().showMessage(
+            f"已跨日，資料自動重新載入（{today.strftime('%Y/%m/%d')}）", 6000)
+        return True
+
+    # ------------------------------------------------------------------ #
+    # 系統匣(縮至工具列圖示)
+    # ------------------------------------------------------------------ #
+    def _setup_system_tray(self):
+        self._tray_shown_once = False
+        self._was_maximized = False      # 縮到系統匣前的最大化狀態
+        self._tray_was_maximized = False  # 非最小化狀態下的最大化追蹤
+        icon = self._build_tray_icon()
+        self.setWindowIcon(icon)
+        tray = QSystemTrayIcon(icon, self)
+        tray.setToolTip("OQC 紀錄表登打小幫手")
+
+        menu = QMenu(self)
+        act_open = QAction("開啟主視窗", self)
+        act_open.triggered.connect(self._restore_from_tray)
+        act_quit = QAction("離開", self)
+        act_quit.triggered.connect(lambda: QApplication.instance().quit())
+        menu.addAction(act_open)
+        menu.addSeparator()
+        menu.addAction(act_quit)
+        tray.setContextMenu(menu)
+
+        tray.activated.connect(self._on_tray_activated)
+        tray.show()
+        self._tray = tray
+
+    @staticmethod
+    def _build_tray_icon() -> QIcon:
+        """不依賴外部素材：以程式繪製一個圓角藍底「OQC」小圖示。"""
+        size, radius = 64, 14
+        pm = QPixmap(size, size)
+        pm.fill(Qt.transparent)
+        painter = QPainter(pm)
+        painter.setRenderHint(QPainter.Antialiasing)
+        painter.setPen(Qt.NoPen)
+        painter.setBrush(QColor("#1E88E5"))
+        painter.drawRoundedRect(0, 0, size, size, radius, radius)
+        painter.setPen(QColor("white"))
+        font = painter.font()
+        font.setPixelSize(34)
+        font.setBold(True)
+        painter.setFont(font)
+        painter.drawText(QRect(0, 0, size, size), Qt.AlignCenter, "OQC")
+        painter.end()
+        return QIcon(pm)
+
+    def _on_tray_activated(self, reason):
+        if reason in (QSystemTrayIcon.Trigger, QSystemTrayIcon.DoubleClick):
+            self._restore_from_tray()
+
+    def _restore_from_tray(self):
+        """由工具列(系統匣)圖示還原：依關閉前的狀態回復。
+
+        修正：先前固定用 showNormal()，從工具列圖示點開會變回小視窗；
+        現在若先前是最大化(或全螢幕)則還原成最大化，維持放大檢視。
+        """
+        if getattr(self, "_was_maximized", False):
+            self.showMaximized()
+        else:
+            self.showNormal()
+        self.raise_()
+        self.activateWindow()
+
+    def changeEvent(self, event):
+        # 縮小到系統匣：最小化時把視窗隱藏，改由工具列圖示雙擊還原
+        if event.type() == QEvent.WindowStateChange and self.isMinimized():
+            # 先記住「最小化之前」是否為最大化，還原時才不會縮成小視窗
+            self._was_maximized = bool(self._tray_was_maximized)
+            super().changeEvent(event)
+            tray_ok = getattr(self, "_tray", None) and \
+                self._tray.isSystemTrayAvailable()
+            if tray_ok:
+                if not self._tray_shown_once:
+                    self._tray.showMessage(
+                        "OQC 登打小幫手", "已縮至系統匣，雙擊圖示即可還原。",
+                        QSystemTrayIcon.Information, 2500)
+                    self._tray_shown_once = True
+                self.hide()
+            return
+        if event.type() == QEvent.WindowStateChange:
+            # 未最小化時，持續追蹤最大化狀態，供還原判斷
+            self._tray_was_maximized = self.isMaximized()
+        super().changeEvent(event)
+
+    # ------------------------------------------------------------------ #
+    def switch_page(self, idx: int):
+        self.stack.setCurrentIndex(idx)
+        for i, btn in enumerate(self._nav_buttons):
+            btn.setChecked(i == idx)
+
+    def set_dark(self, theme: str):
+        theme = theme if theme in ("light", "dark") else "light"
+        self.context.set_theme(theme)
+        apply_theme(QApplication.instance(), theme == "dark")
+        self._mark_active_theme(theme)
+        self.refresh_all_pages()
+
+    def _mark_active_theme(self, theme: str):
+        """以按鈕 enabled 狀態標示目前主題(P2-3：深色模式辨識度)。"""
+        for key, btn in getattr(self, "_theme_buttons", {}).items():
+            active = (key == theme)
+            btn.setEnabled(not active)
+            btn.setToolTip(("目前主題" if active
+                            else "切換為" + ("淺色" if key == "light" else "深色")
+                            + "主題"))
+
+
+    def refresh_all_pages(self):
+        # 重新讀取即刷新所有頁面
+        for page in self.pages:
+            try:
+                page.refresh_data()
+            except Exception:
+                pass
+
+    def show_error_if_any(self):
+        if self.context.last_error:
+            self.statusBar().showMessage(self.context.last_error, 6000)

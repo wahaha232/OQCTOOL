@@ -1,0 +1,689 @@
+"""
+ExcelService
+============
+唯一正式資料來源 = 指定的 Excel 檔案(提示詞 §2/§3/§19-28/§49/§51)。
+
+負責：
+  - 定位/載入 workBook 與目標工作表(依實際 header 對應欄位，不硬編欄位 A~G)
+  - 讀取所有紀錄，並對「空白月份/日期」於記憶體中向前沿用(§25)，不改寫歷史空白格
+  - 依實際 header 名稱自動對應欄位
+  - 新增/修改/刪除：確認未鎖定→備份→改動→儲存後重新讀取(§49)
+  - 複製前一列格式(Font/Fill/Border/Alignment/Number)避免錯亂(§27)
+
+注意：不把任何其他 DB/JSON/CSV 當正式資料源，一切以 Excel 為準。
+"""
+from __future__ import annotations
+
+import os
+
+from datetime import date, datetime
+
+import openpyxl
+
+from src.models.oqc_record import OQCRecord
+from src.services.backup_service import (BackupService,
+                                         KEEP_BACKUPS_FOREVER)
+from src.utils import helpers
+from src.utils.logger import get_logger
+
+log = get_logger("excel")
+
+# 目標欄位之 header 候選名稱(可依實際 Excel 微調)
+FIELD_HEADER_CANDIDATES = {
+    "month": ["月份"],
+    "date": ["日期"],
+    "customer": ["客戶名稱", "客戶"],
+    "company": ["公司"],
+    "document_number": ["出通單號", "出貨單號", "單號"],
+    "shipment_type": ["出口/國內", "出口／國內", "出口或國內"],
+    "report_type": ["報告類型(1紙本/2電子)", "報告類型"],
+    "quantity": ["數量"],
+    "box_count": ["箱數", "箱量", "總箱數"],
+    "created_at": ["登錄時間", "登錄日期", "建檔時間", "建立時間", "登錄時間戳"],
+    "deleted": ["刪除註記"],   # 軟刪除標記欄(可為空=未刪除)
+}
+FIELD_ORDER = ["month", "date", "customer", "company",
+               "document_number", "shipment_type", "report_type",
+               "quantity", "box_count", "created_at"]
+
+# 可由程式自動補建的欄位(表頭名稱 → 顯示寬度)；順序即補欄的先後。
+# 只會補在「刪除註記」欄之前、其他欄之後，不動既有欄位位置。
+AUTO_ADDABLE_COLUMNS = [("數量", 12), ("箱數", 12)]
+
+# 「登錄時間」(2026/10 新增)：記錄「按下儲存的那一刻」。
+# 與數量／箱數不同，這一欄**不會自動補建**到 Excel；
+# 使用者若要在 Excel 看到，可在［設定］勾選建立(見 ensure_created_at_column)。
+CREATED_AT_HEADER = "登錄時間"
+CREATED_AT_WIDTH = 21
+CREATED_AT_NUMBER_FORMAT = "yyyy/mm/dd hh:mm:ss"
+
+
+class ExcelLockedError(Exception):
+    """檔案被 Excel 或其他程式鎖定時拋出。"""
+
+
+class ExcelService:
+    def __init__(self, file_path: str, sheet_name: str | None = None):
+        self.file_path = file_path
+        self.sheet_name = sheet_name
+        self.workbook: openpyxl.Workbook | None = None
+        self.worksheet = None
+        self.column_map: dict[str, int] = {}
+        self.header_row = 1
+
+    # ------------------------------------------------------------------ #
+    # 鎖定偵測 / 存在性
+    # ------------------------------------------------------------------ #
+    @staticmethod
+    def is_file_locked(path: str) -> bool:
+        if not os.path.exists(path):
+            return False
+        try:
+            with open(path, "r+b"):
+                pass
+            return False
+        except OSError:
+            return True
+
+    def ensure_writable(self):
+        if not os.path.exists(self.file_path):
+            raise ExcelLockedError(
+                f"找不到 Excel 檔：{os.path.basename(self.file_path)}。\n"
+                "請在［設定］選擇正確的 Excel 檔案。")
+        if self.is_file_locked(self.file_path):
+            raise ExcelLockedError(
+                f"無法寫入 Excel：{os.path.basename(self.file_path)} "
+                "可能正在 Microsoft Excel 中開啟。\n請關閉 Excel 後再重新儲存。")
+
+    # ------------------------------------------------------------------ #
+    # 載入
+    # ------------------------------------------------------------------ #
+    def load(self, sheet_name: str | None = None):
+        if not os.path.exists(self.file_path):
+            raise FileNotFoundError(f"找不到 Excel 檔：{self.file_path}")
+        if sheet_name:
+            self.sheet_name = sheet_name
+        self.workbook = openpyxl.load_workbook(self.file_path, data_only=False)
+        if not self.sheet_name or self.sheet_name not in self.workbook.sheetnames:
+            ws = self.workbook.worksheets[0]
+            self.sheet_name = ws.title
+        else:
+            ws = self.workbook[self.sheet_name]
+        self.worksheet = ws
+        self.header_row = self._find_header_row()
+        self._locate_columns()
+
+    def sheet_names(self) -> list[str]:
+        if self.workbook is None:
+            self.load()
+        return list(self.workbook.sheetnames)
+
+    def _find_header_row(self):
+        ws = self.worksheet
+        if ws is None:
+            return 1
+        for r in range(1, min(ws.max_row, 12) + 1):
+            rowvals = [str(ws.cell(row=r, column=c).value or "").strip()
+                       for c in range(1, min(ws.max_column, 15) + 1)]
+            joined = "|".join(rowvals)
+            if ("月份" in joined or "日期" in joined) and \
+               ("客戶" in joined and "公司" in joined and "出通單號" in joined):
+                return r
+        return 1
+
+    def _locate_columns(self):
+        ws = self.worksheet
+        if ws is None:
+            return
+        found: dict[str, int] = {}
+        for c in range(1, ws.max_column + 1):
+            cell = ws.cell(row=self.header_row, column=c)
+            if not cell.value:
+                continue        # 空欄(含「反白複製出來但沒有值」的假欄位)
+            val = str(cell.value).strip()
+            if not val:
+                continue
+            for field, cands in FIELD_HEADER_CANDIDATES.items():
+                if field in found:
+                    continue
+                for cand in cands:
+                    if val == cand or val.startswith(cand):
+                        found[field] = c
+                        break
+        self.column_map = found
+        log.info("工作表 [%s] 欄位對應: %s", self.sheet_name, found)
+    # ------------------------------------------------------------------ #
+    # 讀取
+    # ------------------------------------------------------------------ #
+    def read_all(self) -> list[OQCRecord]:
+        ws = self.worksheet
+        if ws is None:
+            raise RuntimeError("尚未載入 Excel")
+        cmap = self.column_map
+        records: list[OQCRecord] = []
+        last_month = 0
+        last_date = None
+        start = self.header_row + 1
+
+        c_month = cmap.get("month")
+        c_date = cmap.get("date")
+        c_cust = cmap.get("customer")
+        c_comp = cmap.get("company")
+        c_doc = cmap.get("document_number")
+        c_ship = cmap.get("shipment_type")
+        c_rep = cmap.get("report_type")
+        c_qty = cmap.get("quantity")
+        c_box = cmap.get("box_count")
+        c_created = cmap.get("created_at")
+        c_del = cmap.get("deleted")
+
+        for r in range(start, ws.max_row + 1):
+            mark_raw = ws.cell(row=r, column=c_del).value if c_del else None
+            if mark_raw is not None and str(mark_raw).strip().startswith("DEL:"):
+                continue  # 軟刪除列：資料保留但不再回傳顯示
+            cells = {
+                "date": ws.cell(row=r, column=c_date).value if c_date else None,
+                "customer": ws.cell(row=r, column=c_cust).value if c_cust else None,
+                "company": ws.cell(row=r, column=c_comp).value if c_comp else None,
+                "doc": ws.cell(row=r, column=c_doc).value if c_doc else None,
+                "ship": ws.cell(row=r, column=c_ship).value if c_ship else None,
+            }
+            if all(v is None or str(v).strip() == "" for v in cells.values()):
+                continue
+
+            # -- 日期 (支援 datetime / date / 序列數 / 字串) --
+            date_val = cells["date"]
+            parsed = helpers.excel_date_to_datetime(date_val) if date_val is not None else None
+            if parsed is None and isinstance(date_val, str):
+                parsed = helpers.parse_date_string(date_val)
+
+            # -- 月份 --
+            month_raw = ws.cell(row=r, column=c_month).value if c_month else None
+            month_int = 0
+            if month_raw not in (None, ""):
+                try:
+                    month_int = int(str(month_raw).strip())
+                except (TypeError, ValueError):
+                    month_int = 0
+
+            # 記憶體中沿用前一個有效月份/日期（§25）
+            eff_date = parsed if parsed is not None else last_date
+            eff_month = month_int if month_int else last_month
+            if eff_month and last_date is None:
+                pass
+            if eff_date is not None:
+                last_date = eff_date
+            if eff_month:
+                last_month = eff_month
+            if eff_date is not None and not month_int and last_month == 0:
+                eff_month = eff_date.month
+                last_month = eff_month
+
+            company = str(cells["company"] or "").strip()
+
+            rec = OQCRecord(
+                month=eff_month,
+                date=eff_date,
+                customer=str(cells["customer"] or "").strip(),
+                company=company,
+                document_number=str(cells["doc"] or "").strip(),
+                shipment_type=str(cells["ship"] or "").strip(),
+                report_type="",
+                excel_row=r,
+                legacy_company=company,
+            )
+            if c_rep:
+                rep = ws.cell(row=r, column=c_rep).value
+                rec.report_type = helpers.report_value_to_text(rep)
+            if c_qty:
+                rec.quantity = helpers.to_int_number(
+                    ws.cell(row=r, column=c_qty).value)
+            if c_box:
+                rec.box_count = helpers.to_int_number(
+                    ws.cell(row=r, column=c_box).value)
+            if c_created:
+                raw_created = ws.cell(row=r, column=c_created).value
+                if raw_created not in (None, ""):
+                    if isinstance(raw_created, (datetime, date)):
+                        rec.created_at = raw_created
+                    else:
+                        text = str(raw_created).strip()
+                        rec.created_at_text = text
+                        rec.created_at = helpers.parse_datetime_string(text)
+            records.append(rec)
+        return records
+
+    def read_recent(self, n: int = 10) -> list[OQCRecord]:
+        return self.read_all()[-n:]
+
+    # ------------------------------------------------------------------ #
+    # 日期查詢(首頁：讀取最近日期 / 指定日期區間)
+    # ------------------------------------------------------------------ #
+    def latest_record_date(self) -> date | None:
+        """回傳資料中「最新的紀錄日期」(不含已軟刪除列)；無資料回 None。
+
+        以 record.date 為準(read_all 已做空白日期向前沿用)，
+        故即使日期欄留白也能對應到實際日期。
+        """
+        dates = [d for d in (helpers.record_date(r) for r in self.read_all())
+                 if d is not None]
+        return max(dates) if dates else None
+
+    def earliest_record_date(self) -> date | None:
+        """回傳資料中「最早的紀錄日期」；無資料回 None。"""
+        dates = [d for d in (helpers.record_date(r) for r in self.read_all())
+                 if d is not None]
+        return min(dates) if dates else None
+
+    def date_range(self) -> tuple[date | None, date | None]:
+        """回傳 (最早日期, 最新日期)，供首頁日曆的有效範圍參考。"""
+        return self.earliest_record_date(), self.latest_record_date()
+
+    def records_in_date_window(self, end_date: date, days: int = 7
+                               ) -> list[OQCRecord]:
+        """讀取「以 end_date 為結束日、往前 days 天」區間內的紀錄(含頭含尾)。
+
+        供首頁「刷新(讀取最近日期)」與「指定讀取日期」使用。
+        完全不寫入 Excel，僅做唯讀篩選。
+        """
+        return helpers.filter_by_date_window(self.read_all(), end_date, days)
+
+    def all_document_numbers(self) -> list[str]:
+        return [r.document_number for r in self.read_all()]
+
+    def all_customers(self) -> list[str]:
+        seen: list[str] = []
+        for r in self.read_all():
+            if r.customer and r.customer not in seen:
+                seen.append(r.customer)
+        return seen
+
+    def find_by_document(self, doc: str) -> OQCRecord | None:
+        target = helpers.clean_text(doc, upper=True)
+        for r in self.read_all():
+            if helpers.clean_text(r.document_number, upper=True) == target:
+                return r
+        return None
+    # ------------------------------------------------------------------ #
+    # 自動補欄(數量／箱數) — 需求 5：讓正式 Excel 自動長出這兩個欄位
+    # ------------------------------------------------------------------ #
+    def _insert_column_before(self, col: int) -> int:
+        """在 col 這一欄「前面」插入一整欄(整欄右移，列高／列寬／樣式都跟著走)。
+
+        回傳「要寫表頭的欄號」。為了不動到既有資料，插入後會重新對應欄位，
+        讓 column_map 指向位移後的正確欄號。
+        若 col 已在最右側(無從插起)，則直接回傳右邊第一格空欄。
+        """
+        ws = self.worksheet
+        if col <= ws.max_column:
+            ws.insert_cols(col)
+            for fld, c in list(self.column_map.items()):
+                if c >= col:
+                    self.column_map[fld] = c + 1
+            return col
+        return col
+
+    def _style_header_like(self, col: int) -> None:
+        """把表頭儲存格樣式比照左鄰欄(字型/對齊/填滿/框線)，維持表格外觀。"""
+        ws = self.worksheet
+        if col <= 1:
+            return
+        src = ws.cell(row=self.header_row, column=col - 1)
+        if not getattr(src, "has_style", False):
+            return
+        dst = ws.cell(row=self.header_row, column=col)
+        try:
+            dst.font = src.font.copy()
+            dst.fill = src.fill.copy()
+            dst.border = src.border.copy()
+            dst.alignment = src.alignment.copy()
+        except Exception as exc:              # pragma: no cover
+            log.warning("複製表頭樣式失敗(欄 %d): %s", col, exc)
+
+    def missing_columns(self) -> list[str]:
+        """回傳「尚未對應到」的可自動補欄位中文表頭(數量／箱數)。"""
+        need = []
+        for header, _width in AUTO_ADDABLE_COLUMNS:
+            fld = self._field_of_header(header)
+            if fld and not self.column_map.get(fld):
+                need.append(header)
+        return need
+
+    def has_created_at_column(self) -> bool:
+        """Excel 是否已有「登錄時間」欄(舊檔通常沒有)。"""
+        return bool(self.column_map.get("created_at"))
+
+    @staticmethod
+    def _field_of_header(header: str) -> str | None:
+        for fld, cands in FIELD_HEADER_CANDIDATES.items():
+            if header in cands:
+                return fld
+        return None
+
+    def _refresh_column_map_from_sheet(self) -> None:
+        """依工作表目前的表頭重新對應欄位(插入欄後欄號會位移，需重新定位)。"""
+        self._locate_columns()
+
+    def ensure_optional_columns(self) -> list[str]:
+        """確保「數量」「箱數」欄存在；缺少就自動補在「刪除註記」左側。
+
+        回傳實際新增的表頭名稱清單(已存在則為空)。
+        只調整表頭、完全不動既有資料；寫檔前會自動備份。
+        若 Excel 正被鎖定，會丟出 ExcelLockedError 交由呼叫端提示。
+        """
+        ws = self.worksheet
+        if ws is None:
+            raise RuntimeError("尚未載入 Excel")
+        added: list[str] = []
+        for header, width in AUTO_ADDABLE_COLUMNS:
+            fld = self._field_of_header(header)
+            if not fld or self.column_map.get(fld):
+                continue
+            # 每次都重新定位：前一次插入欄已讓所有欄號位移。
+            self._refresh_column_map_from_sheet()
+            col = self.column_map.get("deleted") or (ws.max_column + 1)
+            col = self._insert_column_before(col)
+            ws.cell(row=self.header_row, column=col).value = header
+            self._style_header_like(col)
+            try:
+                ws.column_dimensions[
+                    openpyxl.utils.get_column_letter(col)].width = width
+            except Exception:                 # pragma: no cover - 寬度非必要
+                pass
+            self.column_map[fld] = col
+            added.append(header)
+        if added:
+            self._refresh_column_map_from_sheet()
+        return added
+
+    def ensure_optional_columns_in_file(self, backup: bool = True) -> list[str]:
+        """讀取檔案 → 缺欄則補上 → 存回。供［設定］頁一鍵補欄使用。
+
+        回傳新增的表頭清單；檔案不存在或無法開啟會直接往外拋。
+        """
+        if not os.path.exists(self.file_path):
+            raise FileNotFoundError(f"找不到 Excel 檔：{self.file_path}")
+        self.ensure_writable()
+        self.load()
+        if not self.missing_columns():
+            self.close()
+            return []
+        if backup:
+            BackupService(self.file_path,
+                          keep=KEEP_BACKUPS_FOREVER).create_backup()
+        added = self.ensure_optional_columns()
+        if added:
+            self._store()
+            log.info("已在工作表 [%s] 自動補欄: %s",
+                     self.sheet_name, "、".join(added))
+        self.close()
+        return added
+
+    def ensure_created_at_column(self) -> int | None:
+        """確保「登錄時間」欄存在；缺欄則補在「刪除註記」左側(或最右)。
+
+        回傳新增的欄號；已存在或無法建立回 None。
+        只動表頭與欄寬，完全不影響既有資料；呼叫端負責備份與存檔。
+        """
+        ws = self.worksheet
+        if ws is None:
+            raise RuntimeError("尚未載入 Excel")
+        if self.column_map.get("created_at"):
+            return None
+        col = self.column_map.get("deleted") or (ws.max_column + 1)
+        col = self._insert_column_before(col)
+        ws.cell(row=self.header_row, column=col).value = CREATED_AT_HEADER
+        self._style_header_like(col)
+        try:
+            ws.column_dimensions[
+                openpyxl.utils.get_column_letter(col)].width = CREATED_AT_WIDTH
+        except Exception:                     # pragma: no cover - 寬度非必要
+            pass
+        self._refresh_column_map_from_sheet()
+        return col
+
+    def ensure_created_at_column_in_file(self, backup: bool = True
+                                         ) -> list[str]:
+        """讀取檔案 → 缺「登錄時間」欄就補上 → 存回。
+
+        供［設定］頁「建立登錄時間欄」使用；回傳新增的表頭清單。
+        """
+        if not os.path.exists(self.file_path):
+            raise FileNotFoundError(f"找不到 Excel 檔：{self.file_path}")
+        self.ensure_writable()
+        self.load()
+        if self.has_created_at_column():
+            self.close()
+            return []
+        if backup:
+            BackupService(self.file_path,
+                          keep=KEEP_BACKUPS_FOREVER).create_backup()
+        col = self.ensure_created_at_column()
+        added = [CREATED_AT_HEADER] if col else []
+        if added:
+            self._store()
+            log.info("已在工作表 [%s] 補上「%s」欄(第 %d 欄)",
+                     self.sheet_name, CREATED_AT_HEADER, col)
+        self.close()
+        return added
+
+    # ------------------------------------------------------------------ #
+    # 寫入位置
+    # ------------------------------------------------------------------ #
+    def _next_write_row(self) -> int:
+        ws = self.worksheet
+        cmap = self.column_map
+        probe_cols = [cmap.get("document_number"), cmap.get("customer"),
+                      cmap.get("date")]
+        probe_cols = [c for c in probe_cols if c]
+        last_row = self.header_row
+        for r in range(ws.max_row, self.header_row, -1):
+            for c in probe_cols:
+                v = ws.cell(row=r, column=c).value
+                if v is not None and str(v).strip() != "":
+                    last_row = r
+                    break
+            if last_row > self.header_row:
+                break
+        return last_row + 1
+
+    # ------------------------------------------------------------------ #
+    # 新增 / 修改 / 刪除(確認未鎖定→備份→寫入→儲存)
+    # ------------------------------------------------------------------ #
+    def add_record(self, record: OQCRecord) -> int:
+        if self.worksheet is None:
+            raise RuntimeError("尚未載入 Excel")
+        self.ensure_writable()
+        BackupService(self.file_path, keep=KEEP_BACKUPS_FOREVER).create_backup()
+        # 登錄時間：新增時自動以「按下儲存的當下」記錄(呼叫端未帶才補)
+        if record.created_at is None and not (record.created_at_text or "").strip():
+            record.created_at = datetime.now()
+        # 若該物件是由既有紀錄複製而來（同一次操作曾被 update_record 用過），
+        # 會殘留原列手動輸入的 created_at_text；新增列必須寫入自己的時間，
+        # 否則會沿用上一列的手動文字(Excel 端看起來就像沒記錄到)。
+        if record.created_at_text and record.created_at:
+            record.created_at_text = ""
+        row = self._next_write_row()
+        prev = max(self.header_row + 1, row - 1)
+        self._write_record_at(record, row, copy_from=prev)
+        self._store()
+        log.info("新增列 %d: %s (公司=%s, 登錄=%s)", row, record.document_number,
+                 record.company, helpers.format_created_at(record.created_at, "-"))
+        return row
+
+    def update_record(self, excel_row: int, record: OQCRecord) -> None:
+        if self.worksheet is None:
+            raise RuntimeError("尚未載入 Excel")
+        self.ensure_writable()
+        BackupService(self.file_path, keep=KEEP_BACKUPS_FOREVER).create_backup()
+        self._write_record_at(record, excel_row, copy_from=excel_row)
+        self._store()
+        log.info("更新列 %d: %s (公司=%s, 登錄=%s)", excel_row,
+                 record.document_number, record.company,
+                 helpers.format_created_at(record.created_at, "-"))
+
+    def _deleted_col(self) -> int | None:
+        """回傳「刪除註記」欄號；若尚未建欄則回 None。"""
+        if self.worksheet is None:
+            return None
+        return self.column_map.get("deleted")
+
+    def _ensure_delete_marker_col(self) -> int:
+        """確保存在「刪除註記」欄；若缺則在 header 最右側補一欄並寫欄名。
+
+        只新增最右側一格欄標題，完全不會動到既有資料欄的位置與版式。
+        回傳欄號。
+        """
+        ws = self.worksheet
+        existing = self._deleted_col()
+        if existing:
+            return existing
+        col = ws.max_column + 1
+        ws.cell(row=self.header_row, column=col).value = "刪除註記"
+        if self.column_map.get("deleted") != col:
+            self.column_map["deleted"] = col
+        return col
+
+    def soft_delete_record(self, excel_row: int) -> None:
+        """軟刪除：確認未鎖定→備份→在「刪除註記」欄該列標記 DEL:yyyy/mm/dd。
+
+        資料列其餘欄位與版式完全保留；由 read_all 依標記自動排除該列。
+        """
+        if self.worksheet is None:
+            raise RuntimeError("尚未載入 Excel")
+        self.ensure_writable()
+        BackupService(self.file_path, keep=KEEP_BACKUPS_FOREVER).create_backup()
+        col = self._ensure_delete_marker_col()
+        if col:
+            stamp = datetime.now().strftime("%Y/%m/%d")
+            self.worksheet.cell(row=excel_row, column=col).value = f"DEL:{stamp}"
+        self._store()
+        log.info("軟刪除列 %d (標記 DEL:%s)", excel_row, datetime.now().strftime("%Y/%m/%d"))
+
+    def delete_record(self, excel_row: int) -> None:
+        if self.worksheet is None:
+            raise RuntimeError("尚未載入 Excel")
+        self.ensure_writable()
+        BackupService(self.file_path, keep=KEEP_BACKUPS_FOREVER).create_backup()
+        for fld in FIELD_ORDER:
+            c = self.column_map.get(fld)
+            if c:
+                self.worksheet.cell(row=excel_row, column=c).value = None
+        self._store()
+        log.info("刪除列 %d", excel_row)
+
+    @staticmethod
+    def _pure_date(value) -> datetime | None:
+        """把 datetime/date 標準化為「不含時分秒」的日期(datetime)，避免寫入 00:00:00。
+
+        只回傳末段為 00:00:00 的 datetime；None/空值原樣回傳。
+        """
+        if value is None or isinstance(value, str) and not str(value).strip():
+            return None
+        if isinstance(value, datetime):
+            return datetime(value.year, value.month, value.day)
+        if isinstance(value, date):
+            return datetime(value.year, value.month, value.day)
+        # openpyxl 序列數／其他型別無法可靠轉型，直接放回 openpyxl 判斷
+        return value
+
+    # ------------------------------------------------------------------ #
+    # 登錄時間
+    # ------------------------------------------------------------------ #
+    @staticmethod
+    def _write_stamp(record: OQCRecord):
+        """決定「登錄時間」欄要寫入的值。
+
+        - 使用者手動編輯過(created_at_text 有值) → 原樣寫回文字，不覆蓋。
+        - 否則寫回 created_at(由呼叫端保證有值；通常為按下儲存的當下時間)。
+        """
+        text = (record.created_at_text or "").strip()
+        if text:
+            return text
+        return record.created_at
+
+    def _write_record_at(self, record: OQCRecord, row: int, copy_from: int) -> None:
+        ws = self.worksheet
+        cmap = self.column_map
+        if cmap.get("document_number"):
+            ws.cell(row=row, column=cmap["document_number"]).value = record.document_number
+        if cmap.get("customer"):
+            ws.cell(row=row, column=cmap["customer"]).value = record.customer
+        if cmap.get("company"):
+            ws.cell(row=row, column=cmap["company"]).value = record.company
+        if cmap.get("shipment_type"):
+            ws.cell(row=row, column=cmap["shipment_type"]).value = record.shipment_type
+        if cmap.get("report_type"):
+            ws.cell(row=row, column=cmap["report_type"]).value = \
+                helpers.report_text_to_value(record.report_type)
+        # 數量／箱數：Excel 無此欄時略過(相容舊格式)；0 視為未填(留白)
+        if cmap.get("quantity"):
+            ws.cell(row=row, column=cmap["quantity"]).value = \
+                int(record.quantity or 0) or None
+        if cmap.get("box_count"):
+            ws.cell(row=row, column=cmap["box_count"]).value = \
+                int(record.box_count or 0) or None
+        # 登錄時間：按下儲存的那一刻(含時分秒)，成為寫入時間戳；
+        # Excel 無此欄時略過(相容舊格式)。
+        if cmap.get("created_at"):
+            ws.cell(row=row, column=cmap["created_at"]).value = \
+                self._write_stamp(record)
+        if cmap.get("date"):
+            # 日期只紀錄 YYYY/MM/DD，不帶時間(00:00:00)。以純日期 datetime 寫入。
+            ws.cell(row=row, column=cmap["date"]).value = self._pure_date(record.date)
+        if cmap.get("month"):
+            ws.cell(row=row, column=cmap["month"]).value = record.month
+        self._copy_row_format(copy_from, row)
+        # 經由前一列格式拷貝後，日期欄可能又帶上含時間的顯示格式；
+        # 於最後強制設為「純日期」格式，避免出現如 2026/9/8 0:00 的時間尾巴。
+        if cmap.get("date"):
+            date_cell = ws.cell(row=row, column=cmap["date"])
+            date_cell.value = self._pure_date(record.date)
+            date_cell.number_format = "yyyy/mm/dd"
+        if cmap.get("created_at"):
+            # 格式拷貝可能把「日期」格式帶過來，這裡確定為含時分秒的格式；
+            # 若該筆是手動輸入的文字，維持文字(不動)。
+            stamp_cell = ws.cell(row=row, column=cmap["created_at"])
+            if isinstance(stamp_cell.value, datetime):
+                stamp_cell.number_format = CREATED_AT_NUMBER_FORMAT
+
+    def _copy_row_format(self, src_row: int, dst_row: int) -> None:
+        ws = self.worksheet
+        if src_row <= 0 or dst_row <= 0 or src_row == dst_row:
+            return
+        try:
+            for c in range(1, ws.max_column + 1):
+                sc = ws.cell(row=src_row, column=c)
+                if not getattr(sc, "has_style", False):
+                    continue
+                dc = ws.cell(row=dst_row, column=c)
+                if sc.font is not None:
+                    dc.font = sc.font.copy()
+                if sc.fill is not None:
+                    dc.fill = sc.fill.copy()
+                if sc.border is not None:
+                    dc.border = sc.border.copy()
+                if sc.alignment is not None:
+                    dc.alignment = sc.alignment.copy()
+                if sc.number_format is not None:
+                    dc.number_format = sc.number_format
+        except Exception as exc:            # pragma: no cover
+            log.warning("複製格式失敗(%d→%d): %s", src_row, dst_row, exc)
+
+    def _store(self):
+        try:
+            self.workbook.save(self.file_path)
+        except PermissionError as exc:
+            raise ExcelLockedError(
+                f"無法寫入 Excel：{os.path.basename(self.file_path)} "
+                "可能正在 Microsoft Excel 中開啟，請關閉後重試。") from exc
+
+    def close(self):
+        try:
+            if self.workbook:
+                self.workbook.close()
+        except Exception:
+            pass
+# __APPEND__
+
+
