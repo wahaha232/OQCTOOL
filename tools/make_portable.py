@@ -47,6 +47,11 @@ DEFAULT_SETTINGS = {
     "backup_dir": "",
     "keep_backups": 30,
     "theme": "light",
+    "auto_refresh_enabled": False,
+    "auto_refresh_secs": 60,
+    "auto_add_columns": True,
+    "keyword_warning_enabled": True,
+    "keyword_warnings": [],
 }
 
 
@@ -153,6 +158,18 @@ def _is_locked(path: Path) -> bool:
         return True
 
 
+def _build_python(root: Path) -> str:
+    """打包用的 Python：有 .venv 就用它(乾淨環境，exe 較小)，否則退回目前的 Python。"""
+    venv_python = root / ".venv" / "Scripts" / "python.exe"
+    if venv_python.exists():
+        return str(venv_python)
+    print("[WARN] 找不到 .venv，改用目前的 Python 打包；"
+          "若全域裝有 numpy/lxml 等套件，exe 會變大(spec 仍會排除)。")
+    print("       建立方式：python -m venv .venv")
+    print("                 .venv\\Scripts\\python -m pip install -r requirements.txt")
+    return sys.executable
+
+
 def run_build(root: Path) -> int:
     """呼叫 PyInstaller 打包 exe（名稱／路徑皆由 Python 決定，避開字碼頁問題）。"""
     import subprocess
@@ -160,9 +177,10 @@ def run_build(root: Path) -> int:
     dist_exe = root / "dist" / APP_EXE_NAME
     exe_was_locked = _is_locked(dist_exe)
     if exe_was_locked:
+        # 修正(2026/10)：只在 exe 確實被鎖定(正在執行)時才結束程式，
+        # 不再無條件 taskkill，避免使用者只是開著其他視窗卻被強制關閉。
         print("[INFO] 偵測到舊版 exe 正在執行，先關閉它...")
-    _kill_running_app()
-    if exe_was_locked:
+        _kill_running_app()
         for _ in range(10):                        # 最多等 5 秒讓鎖釋放
             if not _is_locked(dist_exe):
                 break
@@ -172,12 +190,15 @@ def run_build(root: Path) -> int:
             print(f"       （或直接刪除 {dist_exe}）")
             return 1
 
-    cmd = [sys.executable, "-m", "PyInstaller",
+    # 瘦身(2026/11)：改用 tools/oqc_portable.spec(排除用不到的套件/Qt 外掛；
+    # exe 名稱、--windowed、--onefile 皆寫在 spec 內)，並優先用專案內乾淨的
+    # .venv 打包，避免全域 Python 的 numpy/lxml 被帶入。
+    python = _build_python(root)
+    cmd = [python, "-m", "PyInstaller",
            "--noconfirm", "--clean",
-           "--name", APP_EXE_NAME[:-4],       # 去掉 .exe
-           "--windowed", "--onefile",
            "--distpath", "dist",
-           "main.py"]
+           str(root / "tools" / "oqc_portable.spec")]
+    print(f"[BUILD] 使用 Python：{python}")
     print("[BUILD] PyInstaller 打包中（約 1-3 分鐘）...")
     proc = subprocess.run(cmd, cwd=str(root))
     if proc.returncode != 0:

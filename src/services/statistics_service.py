@@ -18,6 +18,7 @@ from datetime import date
 from typing import Iterable
 
 from src.models.oqc_record import OQCRecord
+from src.utils import helpers
 
 
 class StatisticsService:
@@ -65,6 +66,46 @@ class StatisticsService:
         items = _sorted_desc(c)
         return items[:top]
 
+    # ------------------------------------------------------------------ #
+    # 公司 / 客戶 × 出貨別筆數(2026/10 新增)
+    #   「總數」＝登打筆數；「出口/國內」＝該名稱下 shipment_type 為
+    #   『出口』/『國內』的筆數。shipment_type 空白者只計入總數。
+    #   因此：總數 = 出口 + 國內 + 未標示。
+    #   注意：這裡是**筆數**語意，不是箱數(箱數見 box_count_by_shipment)。
+    # ------------------------------------------------------------------ #
+    def _name_by_shipment(self, key_func, top: int | None = None
+                          ) -> list[tuple[str, int, int, int]]:
+        """依名稱彙總 (總數, 出口, 國內)。
+
+        回傳 [(名稱, 總數, 出口, 國內), …]，排序：總數降冪、同總數名稱升冪
+        （與 _sorted_desc 同一套規則）。名稱空白者不列入(與既有統計一致)。
+        top 不為 None 時只取前 N 名(客戶統計用)。
+        """
+        total: Counter = Counter()
+        export: Counter = Counter()
+        domestic: Counter = Counter()
+        for r in self.records:
+            name = key_func(r)
+            if not name:
+                continue
+            total[name] += 1
+            if r.shipment_type == "出口":
+                export[name] += 1
+            elif r.shipment_type == "國內":
+                domestic[name] += 1
+        rows = [(name, cnt, export.get(name, 0), domestic.get(name, 0))
+                for name, cnt in _sorted_desc(total)]
+        return rows if top is None else rows[:top]
+
+    def company_stats_by_shipment(self) -> list[tuple[str, int, int, int]]:
+        """公司別統計(總數／出口／國內)；不截斷，維持完整列表語意。"""
+        return self._name_by_shipment(lambda r: r.company)
+
+    def customer_stats_by_shipment(self, top: int = 15
+                                   ) -> list[tuple[str, int, int, int]]:
+        """客戶統計(總數／出口／國內)，取前 top 名(統計頁用 12)。"""
+        return self._name_by_shipment(lambda r: r.customer, top=top)
+
     def shipment_stats(self) -> dict[str, int]:
         c = Counter(r.shipment_type for r in self.records if r.shipment_type)
         return {"出口": c.get("出口", 0), "國內": c.get("國內", 0)}
@@ -87,9 +128,11 @@ class StatisticsService:
                    if month_year is None or self.month_key(r) == month_year)
 
     def total_box_count(self, month_year=None) -> int:
-        """箱數合計；給 (year, month) 時只算該月。"""
-        return sum(int(r.box_count or 0) for r in self.records
-                   if month_year is None or self.month_key(r) == month_year)
+        """箱數合計(併箱去重)；給 (year, month) 時只算該月。
+
+        併箱(2026/10)：同 (客戶名稱, 併箱代號) 的列只計 1 箱(見 helpers)。
+        """
+        return helpers.effective_box_count(self._month_filtered(month_year))
 
     def this_month_quantity(self) -> int:
         t = self.today
@@ -132,12 +175,10 @@ class StatisticsService:
         (1 筆紀錄可能等於 5 箱)，故不可共用同一個計數來源。
 
         回傳 {"出口": 0, "國內": 0}；箱數為 0(未填)的紀錄不影響加總。
+        併箱(2026/10)：同 (客戶名稱, 併箱代號) 只計 1 箱。
         """
-        out = {"出口": 0, "國內": 0}
-        for r in self._month_filtered(month_year):
-            if r.shipment_type in out:
-                out[r.shipment_type] += int(r.box_count or 0)
-        return out
+        return helpers.effective_box_count_by_shipment(
+            self._month_filtered(month_year))
 
     def this_month_box_export(self) -> int:
         """本月出口箱數(供「本月出口箱數」卡片使用)。"""
@@ -148,6 +189,28 @@ class StatisticsService:
         """本月國內箱數(供「本月國內箱數」卡片使用)。"""
         t = self.today
         return self.box_count_by_shipment((t.year, t.month))["國內"]
+
+    # ------------------------------------------------------------------ #
+    # 出口運送方式(2026/10 新增)：AIR / BOAT 件數
+    # ------------------------------------------------------------------ #
+    def transport_counts(self, month_year=None) -> dict:
+        """依「運送方式」統計**出口件數(筆數)**；回傳 {"AIR":0,"BOAT":0}。
+
+        僅計 shipment_type == '出口' 且 transport 為 AIR/BOAT 的紀錄。
+        """
+        out = {"AIR": 0, "BOAT": 0}
+        for r in self._month_filtered(month_year):
+            if r.shipment_type != "出口":
+                continue
+            t = str(getattr(r, "transport", "") or "").strip().upper()
+            if t in out:
+                out[t] += 1
+        return out
+
+    def this_month_transport(self) -> dict:
+        """本月出口運送方式件數。"""
+        t = self.today
+        return self.transport_counts((t.year, t.month))
 
 
 def _sorted_desc(counter: Counter):

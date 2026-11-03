@@ -77,7 +77,7 @@ def check_settings_button(tmp: str):
     assert "尚未有" in page.col_status_lbl.text(), page.col_status_lbl.text()
 
     added = page.ensure_optional_columns()
-    assert added == ["數量", "箱數"], added
+    assert added == ["數量", "箱數", "登錄時間", "併箱", "運送方式"], added
     page.refresh_data()
     assert "已有「數量」" in page.col_status_lbl.text(), \
         page.col_status_lbl.text()
@@ -106,12 +106,11 @@ def check_entry_auto_columns(tmp: str):
     svc = ctx.make_service()
     svc.load()
     assert svc.missing_columns() == ["數量", "箱數"]
-    EntryPage._ensure_quantity_columns(svc, ctx)
     svc.add_record(OQCRecord(
         month=date.today().month, date=datetime.now(),
         customer="客戶E", company="力禾", document_number="SCO-777",
         shipment_type="國內", report_type="電子",
-        quantity=250, box_count=8))
+        quantity=250, box_count=8), ensure_columns=True)
     svc.close()
 
     hdrs = headers_of(path)
@@ -136,7 +135,6 @@ def check_toggle_off(tmp: str):
     ctx.settings.set("auto_add_columns", False)
     svc = ctx.make_service()
     svc.load()
-    EntryPage._ensure_quantity_columns(svc, ctx)
     assert svc.missing_columns() == ["數量", "箱數"], "關閉後不應補欄"
     svc.add_record(OQCRecord(
         month=date.today().month, date=datetime.now(),

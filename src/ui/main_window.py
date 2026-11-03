@@ -20,7 +20,10 @@ from PySide6.QtWidgets import (QApplication, QFrame, QLabel, QHBoxLayout,
 from src.ui.app_context import AppContext
 from src.ui.theme import apply_theme
 from src.ui.app_state import PAGES
+from src.utils.logger import get_logger
 from src.version import version_text, version_with_date, window_title
+
+log = get_logger("main")
 
 # P2-1：側欄寬度(縮短為 184px，讓內容區更寬；仍足夠容納「快速登打」等文字)
 SIDEBAR_WIDTH = 184
@@ -279,12 +282,32 @@ class MainWindow(QMainWindow):
 
 
     def refresh_all_pages(self):
-        # 重新讀取即刷新所有頁面
+        # 重新讀取即刷新所有頁面；單一頁面失敗不得讓整個刷新中斷或崩潰，
+        # 但也不能靜默吞掉：至少留下錯誤紀錄，方便事後追查。
+        # 各頁 refresh_data 皆只反映 context.current_records(current cache)；
+        # 呼叫端已先 context.reload()，故這裡不再重讀 Excel。
         for page in self.pages:
             try:
                 page.refresh_data()
-            except Exception:
-                pass
+            except Exception as exc:
+                log.error("頁面刷新失敗 (%s): %s", type(page).__name__, exc,
+                          exc_info=True)
+
+    def refresh_data_pages(self):
+        """只刷新「資料頁」(首頁/快速登打/紀錄管理/統計)，**排除設定頁**。
+
+        寫入後的輕量刷新用：設定頁的 refresh_data 會再完整載入一次 Excel，
+        不該因為每筆存檔就多讀一次整檔。
+        """
+        from src.ui.settings_page import SettingsPage
+        for page in self.pages:
+            if isinstance(page, SettingsPage):
+                continue
+            try:
+                page.refresh_data()
+            except Exception as exc:
+                log.error("頁面刷新失敗 (%s): %s", type(page).__name__, exc,
+                          exc_info=True)
 
     def show_error_if_any(self):
         if self.context.last_error:

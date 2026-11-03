@@ -11,15 +11,21 @@
 """
 from __future__ import annotations
 
+import os
+from datetime import datetime
+
 from PySide6.QtCore import Qt
+from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import (QComboBox, QFileDialog, QHBoxLayout,
                                QLabel, QLineEdit, QMessageBox, QPushButton,
-                               QTableWidget, QVBoxLayout,
+                               QTableWidget, QTableWidgetItem, QVBoxLayout,
                                QWidget)
 
+from src.services import keyword_service as kws
 from src.services.excel_service import (ExcelLockedError,
                                         RecordRowMismatchError)
 from src.ui.app_context import AppContext
+from src.ui.keyword_warning import confirm_keyword_warnings
 from src.ui.widgets import autosize, fill_row, setup_table
 from src.utils import helpers
 from src.utils.logger import get_logger
@@ -36,6 +42,8 @@ C_DOC, C_SHIP, C_REPORT, C_QTY, C_BOX, C_CREATED = 4, 5, 6, 7, 8, 9
 CENTER_COLS = (C_MONTH, C_DATE, C_SHIP)
 RIGHT_COLS = (C_QTY, C_BOX)
 MONO_COLS = (C_DOC,)
+# 數量/箱數欄：顯示維持格式化文字(K/KK、千分位)，排序改用真實數值。
+NUMERIC_SORT_COLS = (C_QTY, C_BOX)
 MIN_WIDTHS = {C_MONTH: 56, C_DATE: 96, C_CUSTOMER: 150, C_COMPANY: 64,
               C_DOC: 150, C_SHIP: 76, C_REPORT: 90, C_QTY: 76, C_BOX: 56,
               C_CREATED: 148}
@@ -48,6 +56,28 @@ def _dash(value) -> str:
     """空字串/None → '—'，其餘照原值(P0-8 一致化空欄位呈現)。"""
     text = "" if value is None else str(value).strip()
     return text if text else EMPTY_DASH
+
+
+class _NumericSortItem(QTableWidgetItem):
+    """數量/箱數欄專用格子：顯示文字不變，排序比較值改為真實整數。
+
+    為什麼需要：數量欄顯示為 K/KK 縮寫(例「1.2K」)、箱數含千分位(例「1,000」)，
+    QTableWidgetItem 預設以顯示字串排序，會把「1.2K」排在「999」之前、
+    「1,000」排在「999」之前。改為覆寫比較運算子後，Qt 排序即依數值進行，
+    表格顯示格式完全不變。
+    """
+
+    def __init__(self, text: str, sort_value):
+        super().__init__(text)
+        try:
+            self._sort_value = int(sort_value or 0)
+        except (TypeError, ValueError):
+            self._sort_value = 0
+
+    def __lt__(self, other):
+        if isinstance(other, _NumericSortItem):
+            return self._sort_value < other._sort_value
+        return super().__lt__(other)
 
 
 def _date_cell(record) -> str:
@@ -116,8 +146,10 @@ class RecordsPage(QWidget):
         btn = QHBoxLayout()
         btn.addStretch(1)
         refresh = QPushButton("重新讀取(F5)")
-        refresh.clicked.connect(self.refresh_data)
+        refresh.clicked.connect(self.reload_data)
         btn.addWidget(refresh)
+        # 修正(2026/10)：按鈕標示 F5，先前卻沒有實際綁定；補上快捷鍵。
+        QShortcut(QKeySequence("F5"), self).activated.connect(self.reload_data)
         self.edit_btn = QPushButton("修改/查看")
         self.edit_btn.clicked.connect(self.edit_selected)
         btn.addWidget(self.edit_btn)
@@ -129,7 +161,23 @@ class RecordsPage(QWidget):
         btn.addWidget(export_btn)
         root.addLayout(btn)
     def refresh_data(self):
-        # 記錄管理直接顯示 Excel 原值(公司欄位不改寫)
+        """以 `context.current_records` 重繪(不重讀 Excel)。
+
+        與首頁／統計頁一致：`refresh_data` 只反映目前快取。呼叫端(如
+        `MainWindow.refresh_all_pages`)通常已先 `context.reload()`，此時快取
+        即為最新資料，重讀只會多開一次整個 workbook。
+        需要主動重新讀取 Excel 請用 `reload_data()`(F5／「重新讀取」按鈕)。
+        """
+        if not self.context.excel_path:
+            self.table.setRowCount(0)
+            return
+        self.apply_filter()
+
+    def reload_data(self):
+        """強制重新讀取 Excel 後重繪，並更新 `context.current_records`。
+
+        記錄管理直接顯示 Excel 原值(公司欄位不改寫)；讀取結果供其他頁面共用。
+        """
         ctx = self.context
         if not ctx.excel_path:
             self.table.setRowCount(0)
@@ -157,7 +205,8 @@ class RecordsPage(QWidget):
             if q:
                 hay = ("|".join([r.customer, r.company, r.document_number,
                                  r.shipment_type, r.report_type, r.display_date,
-                                 r.display_created_at])
+                                 r.display_created_at, r.merged_box or "",
+                                 r.transport or ""])
                        .lower())
                 if q not in hay:
                     continue
@@ -172,11 +221,13 @@ class RecordsPage(QWidget):
         for i, r in enumerate(rows):
             # 空白欄位統一以「—」呈現(P0-8)；數量/箱數 0 視為未填。
             # 日期欄另標示「年份異常」列，讓首頁與本頁筆數差異可被解釋(2026/09 修正)。
+            ship_text = (f"{r.shipment_type} {r.transport}".strip()
+                         if r.shipment_type else (r.transport or ""))
             vals = [_dash(r.month), _date_cell(r),
                     _dash(r.customer), _dash(r.company), _dash(r.document_number),
-                    _dash(r.shipment_type), _dash(r.report_type),
+                    _dash(ship_text), _dash(r.report_type),
                     _dash(helpers.format_qty(r.quantity, blank_zero=True)),
-                    _dash(f"{r.box_count:,}" if r.box_count else ""),
+                    _dash(helpers.box_display(r.box_count, r.merged_box)),
                     _dash(r.display_created_at)]
             tips = {}
             date_tip = _date_tip(r)
@@ -186,6 +237,9 @@ class RecordsPage(QWidget):
                 tips[C_QTY] = f"{int(r.quantity):,}"     # 完整數量
             if r.box_count:
                 tips[C_BOX] = f"{int(r.box_count):,}"
+            if r.merged_box:
+                note = f"併箱代號：{r.merged_box}（同客戶＋同代號合併計 1 箱）"
+                tips[C_BOX] = (tips.get(C_BOX, "") + "\n" + note).strip()
             if r.customer:
                 tips[C_CUSTOMER] = r.customer        # 長客戶名被截斷時可看全貌
             if r.document_number:
@@ -193,6 +247,17 @@ class RecordsPage(QWidget):
             fill_row(self.table, i, vals, mono_columns=MONO_COLS,
                      center_columns=CENTER_COLS, right_columns=RIGHT_COLS,
                      tooltips=tips)
+            # 數量/箱數改用數值排序(顯示文字、對齊、tooltip 全部沿用原格子)。
+            for c in NUMERIC_SORT_COLS:
+                raw = r.quantity if c == C_QTY else r.box_count
+                old = self.table.item(i, c)
+                if old is None:
+                    continue
+                num_item = _NumericSortItem(old.text(), raw)
+                num_item.setTextAlignment(Qt.AlignmentFlag(old.textAlignment()))
+                if old.toolTip():
+                    num_item.setToolTip(old.toolTip())
+                self.table.setItem(i, c, num_item)
             # 選取回復用：UserRole 需存在於第 0 欄(setItem 後再指定)
             self.table.item(i, C_MONTH).setData(Qt.UserRole, i)
         self.table.setSortingEnabled(True)
@@ -216,8 +281,9 @@ class RecordsPage(QWidget):
             return
         from src.ui.record_edit_dialog import RecordEditDialog
         dlg = RecordEditDialog(rec, self.context, parent=self)
-        if dlg.exec_():
+        if dlg.exec():
             self.refresh_data()
+            self._refresh_other_pages()
 
     def delete_selected(self):
         rec = self._selected_record()
@@ -225,6 +291,11 @@ class RecordsPage(QWidget):
             return
         if rec.excel_row is None:
             QMessageBox.warning(self, "無法刪除", "此列缺少 Excel 列資訊，無法定位刪除。")
+            return
+        # 關鍵字警告：刪除對象的欄位命中規則才觸發；取消即中止(不刪除)。
+        # 命中時彙整為單一視窗；「繼續」仍會走下方既有的確認與 R1/R2 身分/備份流程。
+        hits = kws.check_record(rec, self.context.settings)
+        if hits and not confirm_keyword_warnings(self, hits, "刪除紀錄"):
             return
         answer = QMessageBox.question(
             self, "確認刪除",
@@ -246,15 +317,27 @@ class RecordsPage(QWidget):
         except RecordRowMismatchError as exc:
             QMessageBox.warning(self, "資料已變動", str(exc))
             self.context.reload()
-            self.refresh_data()
+            self.refresh_data()          # 由 reload 更新快取後重繪(不重讀)
             return
         except Exception as exc:
             log.error("刪除失敗: %s", exc)
             QMessageBox.critical(self, "刪除錯誤", str(exc))
             return
-        self.context.reload()
-        self.refresh_data()
+        self.context.reload()          # 快取改由 reload 更新
+        self.refresh_data()            # 不重讀 Excel(方案 D)
+        self._refresh_other_pages()
         QMessageBox.information(self, "完成", "✓ 已刪除並記入備份註記（原資料已保留）")
+
+    def _refresh_other_pages(self):
+        """寫入/刪除後請主視窗重繪其他頁面(首頁/統計)。"""
+        win = self.window()
+        fn = (getattr(win, "refresh_data_pages", None)
+              or getattr(win, "refresh_all_pages", None))
+        if callable(fn):
+            try:
+                fn()
+            except Exception as exc:                # pragma: no cover
+                log.warning("刷新其他頁面失敗: %s", exc)
 
     def export_excel(self):
         rows = self._rows
@@ -262,23 +345,33 @@ class RecordsPage(QWidget):
             QMessageBox.information(self, "無資料", "目前沒有可匯出的資料。")
             return
         path, _ = QFileDialog.getSaveFileName(
-            self, "匯出紀錄", "OQC匯出_篩選.xlsx",
+            self, "匯出紀錄", f"OQC匯出_{datetime.now():%Y%m%d}.xlsx",
             "Excel 檔案 (*.xlsx)")
         if not path:
+            return
+        # 修正(2026/10)：避免把匯出檔存成正式 Excel 而覆蓋來源資料。
+        # 路徑比對以 normcase 處理 Windows 大小寫/磁碟機大小寫差異。
+        src = getattr(self.context, "excel_path", "")
+        if src and os.path.normcase(os.path.abspath(path)) == \
+                os.path.normcase(os.path.abspath(src)):
+            QMessageBox.warning(
+                self, "無法匯出",
+                "匯出檔不可與正式 Excel 同一個檔案，請另存其他檔名或位置。")
             return
         try:
             import openpyxl
             wb = openpyxl.Workbook()
             ws = wb.active
             ws.title = "匯出"
-            ws.append(COLUMNS)
+            ws.append(COLUMNS + ["併箱", "運送方式"])
             for r in rows:
                 ws.append([r.month if r.month else "", r.display_date,
                            r.customer, r.company, r.document_number,
                            r.shipment_type, r.report_type,
                            r.quantity if r.quantity else "",
                            r.box_count if r.box_count else "",
-                           r.display_created_at])
+                           r.display_created_at, r.merged_box or "",
+                           r.transport or ""])
             wb.save(path)
         except Exception as exc:
             QMessageBox.critical(self, "匯出失敗", str(exc))

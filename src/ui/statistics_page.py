@@ -85,9 +85,9 @@ class StatisticsPage(QWidget):
         comp_box = QFrame(); comp_box.setObjectName("Card")
         cv = QVBoxLayout(comp_box)
         cv.addWidget(QLabel("公司別統計"))
-        self.company_table = QTableWidget(0, 2)
-        self.company_table.setHorizontalHeaderLabels(["公司", "筆數"])
-        setup_table(self.company_table, right_columns=(1,), row_height=24)
+        self.company_table = QTableWidget(0, 4)
+        self.company_table.setHorizontalHeaderLabels(["公司", "總數", "出口", "國內"])
+        setup_table(self.company_table, right_columns=(1, 2, 3), row_height=24)
         cv.addWidget(self.company_table)
         mid_row.addWidget(comp_box, 1)
 
@@ -95,9 +95,9 @@ class StatisticsPage(QWidget):
         cust_box = QFrame(); cust_box.setObjectName("Card")
         uv = QVBoxLayout(cust_box)
         uv.addWidget(QLabel("客戶統計（前 12）"))
-        self.customer_table = QTableWidget(0, 2)
-        self.customer_table.setHorizontalHeaderLabels(["客戶名稱", "件數"])
-        setup_table(self.customer_table, right_columns=(1,), row_height=24)
+        self.customer_table = QTableWidget(0, 4)
+        self.customer_table.setHorizontalHeaderLabels(["客戶名稱", "總數", "出口", "國內"])
+        setup_table(self.customer_table, right_columns=(1, 2, 3), row_height=24)
         uv.addWidget(self.customer_table)
         mid_row.addWidget(cust_box, 1)
         root.addLayout(mid_row, 1)
@@ -116,6 +116,14 @@ class StatisticsPage(QWidget):
         self.card_frames["exp_box"] = exp_box_card
         self.card_frames["dom_box"] = dom_box_card
         root.addLayout(bottom)
+
+        # 第四列：出口運送方式(2026/10) — AIR / BOAT 件數(僅出口)
+        air_row = QGridLayout()
+        (_, airv) = _card("本月出口 Air(件)", air_row, 0)
+        (_, boatv) = _card("本月出口 Boat(件)", air_row, 1)
+        self.cards["air"] = airv
+        self.cards["boat"] = boatv
+        root.addLayout(air_row)
 
         # 日期年份異常提示(2026/09 修正)：與首頁／紀錄管理同步說明筆數差異來源。
         self.date_hint = QLabel("")
@@ -144,11 +152,17 @@ class StatisticsPage(QWidget):
 
     @staticmethod
     def _fill(table, rows):
-        """填入兩欄統計表(名稱 + 數量)：數量右對齊，方便比較(P0-4)。"""
+        """填入統計表(名稱 + 各項數字)：數字欄右對齊，方便比較(P0-4)。
+
+        相容 2 欄 (名稱, 數量) 與 4 欄 (名稱, 總數, 出口, 國內) 兩種列格式，
+        欄數由第一列的長度決定(空資料時沿用表格既有欄數)，不重構 helper。
+        """
+        ncol = len(rows[0]) if rows else table.columnCount()
+        right = tuple(range(1, ncol))
         table.setRowCount(len(rows))
-        for i, (name, cnt) in enumerate(rows):
-            fill_row(table, i, [name, cnt], right_columns=(1,))
-        autosize(table, min_widths={0: 80, 1: 60})
+        for i, row in enumerate(rows):
+            fill_row(table, i, list(row), right_columns=right)
+        autosize(table, min_widths={0: 80, **{c: 60 for c in right}})
 
     def refresh_data(self):
         recs = self.context.current_records
@@ -176,8 +190,8 @@ class StatisticsPage(QWidget):
         self.cards["box"].setText(f"{month_box:,}")
         self.cards["box"].setToolTip(f"{month_box:,}")
 
-        self._fill(self.company_table, s.company_stats())
-        self._fill(self.customer_table, s.customer_stats(top=12))
+        self._fill(self.company_table, s.company_stats_by_shipment())
+        self._fill(self.customer_table, s.customer_stats_by_shipment(top=12))
 
         # 出貨別統計：件數(筆數) 與 箱數(出貨箱數) 是兩個不同語意，
         # 分別由 shipment_stats() 與 box_count_by_shipment() 取得。
@@ -201,6 +215,11 @@ class StatisticsPage(QWidget):
 
         rp = s.report_stats()
         self.cards["both"].setText(str(rp["紙本＋電子"]))
+
+        # 出口運送方式(2026/10)：本月 AIR / BOAT 件數
+        tr = s.this_month_transport()
+        self.cards["air"].setText(str(tr["AIR"]))
+        self.cards["boat"].setText(str(tr["BOAT"]))
 
     def _set_card_sub(self, key: str, text: str):
         """設定數量/箱數卡片的完整數字附註(空字串則隱藏)。"""

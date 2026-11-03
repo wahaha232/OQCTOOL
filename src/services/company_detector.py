@@ -85,13 +85,13 @@ def analyze(document_number: str | None) -> CompanyDetectionResult:
         # 開頭非英文字 → 無英文字前綴 → 健略(§六 最後一列)
         return CompanyDetectionResult(None, COMPANY_FALLBACK, "no_prefix")
 
-    # 以完整前綴僅取前三碼做比對；不足三碼則全數比對
-    prefix_key = leading[:3]
-    if prefix_key in COMPANY_RULES:
-        return CompanyDetectionResult(prefix_key, COMPANY_RULES[prefix_key], "known")
+    # #22(2026/10)：先前只取「前三碼」比對，會把 4 字母前綴(例 TONY)誤判成
+    # TON(通盛)。改為「完整的英文字前綴」與規則完全相符才視為已知。
+    if leading in COMPANY_RULES:
+        return CompanyDetectionResult(leading, COMPANY_RULES[leading], "known")
 
     # 未知英文字前綴：不可亂猜，回 None
-    return CompanyDetectionResult(prefix_key, None, "unknown")
+    return CompanyDetectionResult(leading, None, "unknown")
 
 
 def get_detect_company(document_number: str | None) -> str | None:

@@ -11,9 +11,12 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QFileDialog, QFormLayout,
                                QHBoxLayout, QLabel, QLineEdit, QMessageBox,
                                QPushButton, QSpinBox, QVBoxLayout, QWidget)
 
+from src.services import keyword_service as kw
+from src.services.backup_service import DEFAULT_KEEP_BACKUPS
 from src.services.excel_service import ExcelLockedError
 from src.ui.home_page import (DEFAULT_AUTO_REFRESH_SECS,
                               MIN_AUTO_REFRESH_SECS)
+from src.ui.keyword_manager_dialog import KeywordManagerDialog
 from src.utils.logger import get_logger
 from src.version import changelog_text, version_with_date
 
@@ -60,11 +63,23 @@ class SettingsPage(QWidget):
         sheet_row.addWidget(reload_btn)
         form.addRow("工作表", sheet_row)
 
-        # 備份(after write, keep every snapshot forever)
-        backup_note = QLabel("每次新增/修改/刪除前，皆會把整個 Excel 備份一份到"
-                             " backup\\ 資料夾，\n所有備份都會永久保留，不會自動刪除。")
+        # 備份：文案需真實反映 BackupService 的保留策略(預設 keep_backups=30，
+        # 超過保留數量的舊備份會被自動清除；keep=0 才是永久保留)。
+        keep = self.context.settings.get_int("keep_backups",
+                                             DEFAULT_KEEP_BACKUPS)
+        if keep > 0:
+            backup_text = (
+                "每次新增/修改/刪除前，皆會把整個 Excel 備份一份到"
+                " backup\\ 資料夾，\n"
+                f"為避免佔用空間，只保留最近 {keep} 份，超過的舊備份會自動刪除。")
+        else:
+            backup_text = (
+                "每次新增/修改/刪除前，皆會把整個 Excel 備份一份到"
+                " backup\\ 資料夾，\n目前設定為永久保留，不會自動刪除。")
+        backup_note = QLabel(backup_text)
         backup_note.setWordWrap(True)
         backup_note.setObjectName("Hint")
+        self.backup_note = backup_note
         form.addRow("備份", backup_note)
 
         # 主題
@@ -95,18 +110,41 @@ class SettingsPage(QWidget):
         auto_row.addStretch(1)
         form.addRow("自動刷新", auto_row)
 
-        # 數量／箱數欄位(需求 5)
+        # 關鍵字警告(2026/10 新增)：可設定多條規則(範圍/關鍵字/比對/原因)，
+        # 於快速登打、編輯紀錄、刪除紀錄時比對並跳出警告。規則存於 settings.json。
+        kw_row = QHBoxLayout()
+        self.keyword_chk = QCheckBox("啟用關鍵字警告")
+        self.keyword_chk.setToolTip(
+            "啟用後，儲存或刪除紀錄時會依下方規則比對欄位內容；\n"
+            "命中時顯示警告原因並詢問「繼續／取消」。\n"
+            "規則清單為空時，不影響任何操作。")
+        kw_row.addWidget(self.keyword_chk)
+        self.keyword_manage_btn = QPushButton("管理關鍵字…")
+        self.keyword_manage_btn.setToolTip("新增／編輯／刪除／啟停關鍵字規則。")
+        self.keyword_manage_btn.clicked.connect(self.open_keyword_manager)
+        kw_row.addWidget(self.keyword_manage_btn)
+        kw_row.addStretch(1)
+        form.addRow("關鍵字警告", kw_row)
+
+        self.keyword_status_lbl = QLabel("")
+        self.keyword_status_lbl.setObjectName("Hint")
+        self.keyword_status_lbl.setWordWrap(True)
+        form.addRow("", self.keyword_status_lbl)
+
+        # 數量／箱數／登錄時間／併箱／運送方式 欄位
         col_row = QHBoxLayout()
-        self.auto_col_chk = QCheckBox("寫入時自動補上「數量」「箱數」欄")
+        self.auto_col_chk = QCheckBox(
+            "寫入時自動補上新欄位（數量／箱數／併箱／運送方式／登錄時間）")
         self.auto_col_chk.setToolTip(
-            "開啟時：儲存紀錄前若 Excel 缺少「數量」「箱數」欄，\n"
-            "程式會自動在「刪除註記」左側補上這兩個欄位(先備份再寫入)。\n"
+            "開啟時：儲存紀錄前若 Excel 缺少「數量／箱數／併箱／運送方式／登錄時間」欄，\n"
+            "程式會自動在「刪除註記」左側補上這些欄位(先備份再寫入)。\n"
             "既有欄位與資料位置完全不變。")
         col_row.addWidget(self.auto_col_chk)
         col_row.addStretch(1)
-        form.addRow("數量／箱數", col_row)
+        form.addRow("自動補欄", col_row)
 
-        self.add_col_btn = QPushButton("立即為目前 Excel 補上數量／箱數欄")
+        self.add_col_btn = QPushButton(
+            "立即為目前 Excel 補上缺少的欄位（數量／箱數／併箱／運送方式／登錄時間）")
         self.add_col_btn.setToolTip(
             "讀取目前設定的 Excel，缺少哪一欄就補哪一欄(補在「刪除註記」左側)，\n"
             "寫入前會自動備份一份到 backup\\。")
@@ -163,9 +201,108 @@ class SettingsPage(QWidget):
         self._load_auto_refresh_fields()
         self.auto_col_chk.setChecked(
             self.context.settings.get_bool("auto_add_columns", True))
-        self.load_sheets()
-        self.refresh_column_status()
-        self.refresh_stamp_status()
+        self.keyword_chk.setChecked(kw.is_enabled(self.context.settings))
+        self._refresh_keyword_status()
+        # 工作表 / 數量欄 / 登錄時間三項狀態共用「同一次」載入，
+        # 避免同一個 workbook 在一次刷新中被開三次(P1)。
+        self._apply_inspection()
+
+    def _inspect_excel(self) -> dict | None:
+        """一次載入目前 Excel，取得工作表名稱與欄位狀態(唯讀)。
+
+        回傳 dict；未選擇 Excel 或讀取失敗回 None(失敗原因放 `_inspect_error`)。
+        只讀取中繼資料，不修改任何資料。
+        """
+        from src.services.excel_service import ExcelService
+        self._inspect_error = None
+        if not self.context.excel_path:
+            return None
+        svc = None
+        try:
+            svc = ExcelService(self.context.excel_path,
+                               sheet_name=self.context.sheet_name)
+            sheets = svc.sheet_names()
+            missing = svc.missing_columns()
+            return {
+                "sheets": sheets,
+                "missing": missing,
+                "has_q": svc.column_map.get("quantity"),
+                "has_b": svc.column_map.get("box_count"),
+                "created": svc.column_map.get("created_at"),
+            }
+        except Exception as exc:
+            self._inspect_error = exc
+            return None
+        finally:
+            if svc is not None:
+                try:
+                    svc.close()
+                except Exception:
+                    pass
+
+    def _apply_inspection(self):
+        """依單次 inspection 結果更新工作表下拉與欄位狀態文字。"""
+        info = self._inspect_excel()
+        if not self.context.excel_path:
+            self.sheet_combo.clear()
+            self.col_status_lbl.setText("尚未選擇 Excel。")
+            self.add_col_btn.setEnabled(False)
+            self.stamp_status_lbl.setText("尚未選擇 Excel。")
+            self.add_stamp_btn.setEnabled(False)
+            return
+        if info is None:
+            err = self._inspect_error
+            self.sheet_combo.clear()
+            self.col_status_lbl.setText(f"無法讀取欄位狀態：{err}")
+            self.stamp_status_lbl.setText(f"無法讀取欄位狀態：{err}")
+            self.add_col_btn.setEnabled(True)
+            self.add_stamp_btn.setEnabled(True)
+            return
+        current = self.context.sheet_name
+        sheets = info["sheets"]
+        self.sheet_combo.blockSignals(True)
+        self.sheet_combo.clear()
+        self.sheet_combo.addItems(sheets)
+        if current in sheets:
+            self.sheet_combo.setCurrentText(current)
+        self.sheet_combo.blockSignals(False)
+
+        self.add_col_btn.setEnabled(True)
+        if not info["missing"]:
+            self.col_status_lbl.setText(
+                f"✓ 已有「數量」(第 {info['has_q']} 欄)、"
+                f"「箱數」(第 {info['has_b']} 欄)。")
+        else:
+            self.col_status_lbl.setText(
+                "尚未有：" + "、".join(info["missing"])
+                + "（按上方按鈕可立即補上；或儲存紀錄時，若已開啟「寫入時自動補上」也會補）")
+
+        self.add_stamp_btn.setEnabled(True)
+        if info["created"]:
+            self.stamp_status_lbl.setText(
+                f"✓ 已有「登錄時間」欄(第 {info['created']} 欄)，"
+                "新增時會自動寫入時間。")
+        else:
+            self.stamp_status_lbl.setText(
+                "目前 Excel 沒有「登錄時間」欄：新增時仍會在畫面顯示登錄時間，\n"
+                "但不會寫入檔案（按下方按鈕即可補上）。")
+
+    def _refresh_keyword_status(self):
+        """更新關鍵字規則狀態文字(唯讀)。"""
+        rules = kw.load_rules(self.context.settings)
+        enabled = kw.count_enabled(rules)
+        if not rules:
+            self.keyword_status_lbl.setText(
+                "目前沒有規則；可按「管理關鍵字…」新增。")
+        else:
+            self.keyword_status_lbl.setText(
+                f"共 {len(rules)} 條規則（啟用 {enabled} 條）。")
+
+    def open_keyword_manager(self):
+        """開啟關鍵字規則管理；儲存成功後更新狀態文字。"""
+        dlg = KeywordManagerDialog(self.context.settings, self)
+        if dlg.exec():
+            self._refresh_keyword_status()
 
     def _load_auto_refresh_fields(self):
         """把設定檔的自動刷新值填回 UI(不觸發寫檔)。"""
@@ -211,6 +348,7 @@ class SettingsPage(QWidget):
         if not self.context.excel_path:
             self.sheet_combo.clear()
             return
+        svc = None
         try:
             svc = ExcelService(self.context.excel_path)
             sheets = svc.sheet_names()
@@ -224,6 +362,13 @@ class SettingsPage(QWidget):
         except Exception as exc:
             self.sheet_combo.clear()
             QMessageBox.warning(self, "無法讀取", str(exc))
+        finally:
+            # 只讀取工作表名稱，讀完即關閉，避免 workbook 一直開著(P3)。
+            if svc is not None:
+                try:
+                    svc.close()
+                except Exception:
+                    pass
 
 
     def apply_settings(self):
@@ -236,6 +381,8 @@ class SettingsPage(QWidget):
         self.context.settings.set("auto_refresh_secs", self.auto_secs.value())
         self.context.settings.set("auto_add_columns",
                                   self.auto_col_chk.isChecked())
+        self.context.settings.set("keyword_warning_enabled",
+                                  self.keyword_chk.isChecked())
         self.context.settings.save()
         self.reload_all()
         secs = self._notify_auto_refresh()
@@ -254,7 +401,7 @@ class SettingsPage(QWidget):
 
     # ---- 需求 5：立即為 Excel 補上「數量」「箱數」欄 ----
     def refresh_column_status(self):
-        """顯示目前 Excel 是否已有「數量」「箱數」欄(唯讀檢查)。"""
+        """顯示目前 Excel 是否已有「數量／箱數／登錄時間／併箱／運送方式」欄(唯讀)。"""
         if not self.context.excel_path:
             self.col_status_lbl.setText("尚未選擇 Excel。")
             self.add_col_btn.setEnabled(False)
@@ -263,20 +410,18 @@ class SettingsPage(QWidget):
         try:
             svc = self.context.make_service()
             svc.load()
-            missing = svc.missing_columns()
-            has_q, has_b = (svc.column_map.get("quantity"),
-                            svc.column_map.get("box_count"))
+            missing = svc.missing_all_columns()
             svc.close()
         except Exception as exc:
             self.col_status_lbl.setText(f"無法讀取欄位狀態：{exc}")
             return
         if not missing:
             self.col_status_lbl.setText(
-                f"✓ 已有「數量」(第 {has_q} 欄)、「箱數」(第 {has_b} 欄)。")
+                "✓ 已有「數量」「箱數」「登錄時間」「併箱」「運送方式」欄。")
         else:
             self.col_status_lbl.setText(
                 "尚未有：" + "、".join(missing)
-                + "（按上方按鈕或直接按「套用並存檔」時會自動補上）")
+                + "（按上方按鈕可立即補上；或儲存紀錄時，若已開啟「寫入時自動補上」也會補）")
 
     def refresh_stamp_status(self):
         """顯示「登錄時間」欄狀態(唯讀，不修改檔案)。"""
@@ -334,7 +479,7 @@ class SettingsPage(QWidget):
                 "目前 Excel 已有「登錄時間」欄，或無法寫入（請看上方狀態）。")
 
     def ensure_optional_columns(self) -> list[str]:
-        """目前 Excel 缺「數量」/「箱數」欄就自動補上(先備份)。
+        """目前 Excel 缺「數量／箱數／登錄時間／併箱／運送方式」欄就補上(先備份)。
 
         回傳新增的表頭清單；沒有需要補的欄位或失敗回 []。
         """
@@ -342,7 +487,7 @@ class SettingsPage(QWidget):
             return []
         try:
             svc = self.context.make_service()
-            return svc.ensure_optional_columns_in_file()
+            return svc.ensure_save_columns_in_file()
         except ExcelLockedError as exc:
             QMessageBox.warning(self, "Excel 被鎖定", str(exc))
         except FileNotFoundError as exc:
@@ -370,7 +515,8 @@ class SettingsPage(QWidget):
         else:
             QMessageBox.information(
                 self, "無需補欄",
-                "目前 Excel 已有「數量」「箱數」欄，或無法寫入（請看下方狀態）。")
+                "目前 Excel 已有「數量／箱數／併箱／運送方式／登錄時間」欄，"
+                "或無法寫入（請看下方狀態）。")
 
     def _theme_changed(self):
         if self.on_theme_changed:

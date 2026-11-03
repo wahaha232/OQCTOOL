@@ -40,6 +40,7 @@ class AppContext:
         if not self.excel_path:
             self.last_error = "尚未選擇 Excel 檔，請先至［設定］選擇。"
             return False
+        svc = None
         try:
             svc = self.make_service()
             svc.load()
@@ -48,9 +49,16 @@ class AppContext:
             self.sheet_name = svc.sheet_name
             self.settings.set("sheet_name", svc.sheet_name)
             self.settings.save()
-            svc.close()
             self.last_error = None
             return True
         except Exception as exc:
             self.last_error = f"讀取 Excel 失敗：{exc}"
             return False
+        finally:
+            # 成功或失敗都要關閉：load/read_all 例外時若沒 close，
+            # workbook 會留在記憶體中未釋放(檔案 handle／資源)。
+            if svc is not None:
+                try:
+                    svc.close()
+                except Exception:
+                    pass

@@ -36,6 +36,8 @@ class OQCRecord:
     report_type: str = ""          # 提示詞以文字儲存: '紙本'/'電子'/'紙本+電子'
     quantity: int = 0              # 數量(0=未填)
     box_count: int = 0             # 箱數(0=未填)
+    merged_box: str = ""           # 併箱代號(2026/10)；同代號且同客戶名稱 = 同一箱
+    transport: str = ""            # 運送方式(2026/10，僅出口)：'AIR'/'BOAT'/''
     created_at: datetime | None = None      # 登錄時間(程式自動記錄)
     created_at_text: str = ""               # 登錄時間原始文字(手動編輯時)
 

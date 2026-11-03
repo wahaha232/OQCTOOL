@@ -3,7 +3,7 @@
 驗證 P0 十項皆已落地且**未動到任何資料邏輯**：
   1. 日期/範圍區：有最小寬度、狀態獨立成行、最後更新標籤存在、範圍=全部時停用日期。
   2. 統計卡片視覺層級：總筆數(CardValueHi) 字級 > 一般卡片(CardValue)。
-  3. 數值格式：沿用 helpers.format_qty，444 → 「444」不會變 0.444K。
+  3. 數值格式：沿用 helpers.format_qty(單一來源)，444 → 「0.444K」(不足 1000 以 0.xxxK 呈現)。
   4. 表格對齊：日期置中、數量/箱數右對齊。
   5. 出通單號：等寬字體(Consolas)。
   6-7. 固定表頭 + hover/selected：header 為 Fixed、mouseTracking 開啟、單列選取。
@@ -118,10 +118,10 @@ def main():
     check(labels["export"].text() == "0", f"出口 = {labels['export'].text()}")
     check(labels["domestic"].text() == "2", f"國內 = {labels['domestic'].text()}")
     check(labels["companies"].text() == "1", f"公司數 = {labels['companies'].text()}")
-    # ★ 驗收基準：444 不得變成 0.444K
-    check(labels["quantity"].text() == "444",
+    # ★ 驗收基準(2026/10)：不足 1000 也以 0.xxxK 呈現 → 444 = 0.444K
+    check(labels["quantity"].text() == "0.444K",
           f"區間數量合計 = {labels['quantity'].text()} "
-          f"(表格列數={home.table.rowCount()}, 基準 444，不得為 0.444K)")
+          f"(表格列數={home.table.rowCount()}, 基準 444 = 0.444K)")
     check(labels["quantity"].text() == helpers.format_qty(444),
           "數量格式來自 helpers.format_qty(單一來源)")
     check(labels["boxes"].text() == "7", f"箱數合計 = {labels['boxes'].text()}")
@@ -201,7 +201,7 @@ def main():
     print("--- 統計分析頁一致性 ---")
     stats = StatisticsPage(ctx)
     stats.refresh_data()
-    check(stats.cards["qty"].text() == "444",
+    check(stats.cards["qty"].text() == "0.444K",
           f"統計頁本月數量 = {stats.cards['qty'].text()}")
     check(stats.cards["month"].objectName() == "CardValueHi",
           "統計頁最主要指標為突出字級")

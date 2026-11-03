@@ -34,6 +34,8 @@ DEFAULTS = {
     "auto_refresh_enabled": False,   # 首頁自動刷新(讀取 Excel)
     "auto_refresh_secs": 60,         # 自動刷新間隔秒數(0=不自動)
     "auto_add_columns": True,        # 寫入前自動補「數量／箱數」欄
+    "keyword_warning_enabled": True, # 關鍵字警告總開關(規則清單為空時無影響)
+    "keyword_warnings": [],          # 關鍵字警告規則清單(list[dict])，見 keyword_service
 }
 
 
@@ -52,7 +54,15 @@ class SettingsManager:
                 if isinstance(stored, dict):
                     self.data.update(stored)
             except (json.JSONDecodeError, OSError):
-                pass
+                # 修正(2026/10)：設定檔損毀時，先前會靜默以預設值繼續、並在
+                # 下次存檔覆蓋原檔，使用者無法追查。改為先把壞檔保留為 .bad。
+                try:
+                    bad = self.file_path + ".bad"
+                    if os.path.exists(bad):
+                        os.remove(bad)
+                    os.replace(self.file_path, bad)
+                except OSError:
+                    pass
         self._saved_snapshot = self._serialize()
 
     def _serialize(self) -> str:

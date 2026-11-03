@@ -584,7 +584,8 @@ class HomePage(QWidget):
         for r in rows:
             hay = "|".join([r.customer or "", r.company or "",
                             r.document_number or "", r.shipment_type or "",
-                            r.report_type or "", r.display_date or ""]).lower()
+                            r.report_type or "", r.display_date or "",
+                            r.merged_box or "", r.transport or ""]).lower()
             if q in hay:
                 out.append(r)
         return out
@@ -706,9 +707,12 @@ class HomePage(QWidget):
             return None
         try:
             svc = ctx.make_service()
-            svc.load()
-            recs = svc.read_all()
-            svc.close()
+            try:
+                svc.load()
+                recs = svc.read_all()
+            finally:
+                # 讀取失敗時也要關閉 workbook(否則檔案 handle/資源未釋放)。
+                svc.close()
         except FileNotFoundError as exc:
             self._set_status("找不到 Excel 檔")
             QMessageBox.warning(self, "讀取失敗", str(exc))
@@ -816,7 +820,8 @@ class HomePage(QWidget):
         # 數量／箱數統計：整個區間加總(不限列表顯示筆數)
         # 數量以 K / KK 呈現；完整數字放在 tooltip 與卡片附註(P0-3)。
         total_qty = sum(int(r.quantity or 0) for r in rows)
-        total_box = sum(int(r.box_count or 0) for r in rows)
+        # 箱數合計：併箱去重(同客戶名稱+同併箱代號只計 1 箱)
+        total_box = helpers.effective_box_count(rows)
         qty_lbl = self.data_labels["quantity"]
         qty_lbl.setText(helpers.format_qty(total_qty))
         full_qty = f"{total_qty:,}"
@@ -897,15 +902,20 @@ class HomePage(QWidget):
         self.table.setRowCount(len(show))
         for i, r in enumerate(show):
             qty_text = _qty_text(r.quantity)
+            ship_text = (f"{r.shipment_type} {r.transport}".strip()
+                         if r.shipment_type else (r.transport or ""))
             vals = [r.display_date if r.date else "", r.customer, r.company,
-                    r.document_number, r.shipment_type, r.report_type,
-                    qty_text, _num_text(r.box_count),
+                    r.document_number, ship_text, r.report_type,
+                    qty_text, helpers.box_display(r.box_count, r.merged_box),
                     r.display_created_at]
             tips = {}
             if r.quantity:
                 tips[COL_QTY] = f"{int(r.quantity):,}"   # 完整數量
             if r.box_count:
                 tips[COL_BOX] = f"{int(r.box_count):,}"
+            if r.merged_box:
+                note = f"併箱代號：{r.merged_box}（同客戶＋同代號合計 1 箱）"
+                tips[COL_BOX] = (tips.get(COL_BOX, "") + "\n" + note).strip()
             if r.document_number:
                 tips[COL_DOC] = r.document_number        # 長單號被截斷時可看全貌
             fill_row(self.table, i, vals, mono_columns=MONO_COLS,

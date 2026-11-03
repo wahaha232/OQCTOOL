@@ -38,12 +38,14 @@ FIELD_HEADER_CANDIDATES = {
     "report_type": ["報告類型(1紙本/2電子)", "報告類型"],
     "quantity": ["數量"],
     "box_count": ["箱數", "箱量", "總箱數"],
+    "merged_box": ["併箱", "併箱代號", "併箱號"],
+    "transport": ["運送方式", "運輸方式", "空海運", "運送"],
     "created_at": ["登錄時間", "登錄日期", "建檔時間", "建立時間", "登錄時間戳"],
     "deleted": ["刪除註記"],   # 軟刪除標記欄(可為空=未刪除)
 }
 FIELD_ORDER = ["month", "date", "customer", "company",
                "document_number", "shipment_type", "report_type",
-               "quantity", "box_count", "created_at"]
+               "quantity", "box_count", "merged_box", "transport", "created_at"]
 
 # 可由程式自動補建的欄位(表頭名稱 → 顯示寬度)；順序即補欄的先後。
 # 只會補在「刪除註記」欄之前、其他欄之後，不動既有欄位位置。
@@ -53,6 +55,8 @@ AUTO_ADDABLE_COLUMNS = [("數量", 12), ("箱數", 12)]
 # 與數量／箱數不同，這一欄**不會自動補建**到 Excel；
 # 使用者若要在 Excel 看到，可在［設定］勾選建立(見 ensure_created_at_column)。
 CREATED_AT_HEADER = "登錄時間"
+MERGED_BOX_HEADER = "併箱"           # 併箱代號(2026/10)；同代號+同客戶=同一箱
+TRANSPORT_HEADER = "運送方式"         # 出口運送方式(2026/10)：AIR / BOAT
 CREATED_AT_WIDTH = 21
 CREATED_AT_NUMBER_FORMAT = "yyyy/mm/dd hh:mm:ss"
 
@@ -77,6 +81,18 @@ class ExcelSourceChangedError(Exception):
     若仍以記憶體中的舊內容整檔寫回，會蓋掉對方的修改。
     此時**絕不覆蓋**，要求使用者重新載入後再操作。
     """
+
+
+class BackupFailedError(Exception):
+    """寫入前的整檔備份失敗時拋出。
+
+    備份是唯一的還原手段；備份失敗仍寫入會讓使用者以為有備份、實際沒有，
+    因此一律中止該次寫入。
+    """
+
+
+class MissingColumnError(Exception):
+    """工作表缺少寫入必要的欄位時拋出（避免靜默只寫部分欄位）。"""
 
 
 class ExcelService:
@@ -124,8 +140,14 @@ class ExcelService:
         （ensure_writable 只檢查檔案是否被鎖定，檢查不出內容已改變）。
         因此在實際寫檔前用 mtime 比對，一旦不符就中止，交由使用者重新載入。
         """
-        if self.loaded_mtime is None or not os.path.exists(self.file_path):
-            return
+        if self.workbook is None or not os.path.exists(self.file_path):
+            return                           # 尚未載入(無基準可比較)
+        if self.loaded_mtime is None:
+            # 已載入卻無法取得基準 mtime(例如載入期間被外部改寫) → 不放行，
+            # 避免用不明狀態覆蓋他人修改。
+            raise ExcelSourceChangedError(
+                "無法確認 Excel 自上回載入後未被修改（缺少基準時間）。\n"
+                "為避免覆蓋他人的修改，已中止本次寫入，請重新載入後再操作。")
         try:
             current = os.path.getmtime(self.file_path)
         except OSError:                      # pragma: no cover - 防禦性
@@ -141,10 +163,24 @@ class ExcelService:
             "請重新載入資料後再操作。")
 
     def _prepare_write(self):
-        """所有寫入 Excel 前的統一前置檢查（鎖定 + 外部修改）。"""
+        """所有寫入 Excel 前的統一前置檢查（鎖定 + 必要欄位 + 外部修改）。"""
         if self.worksheet is None:
             raise RuntimeError("尚未載入 Excel")
+        missing = self.required_missing()
+        if missing:
+            # 修正(2026/10)：缺必要欄位時先前仍會寫入(只寫有的欄位並回報成功)，
+            # 可能覆蓋錯列；改為明確中止並列出缺少欄位。
+            raise MissingColumnError(
+                "工作表缺少必要欄位：" + "、".join(missing)
+                + "；為避免寫入錯誤，已中止本次操作。")
         self.ensure_writable()
+
+    def _backup_or_abort(self):
+        """寫入前備份；備份失敗(None)一律中止，不讓「以為有備份、實際沒有」。"""
+        if BackupService(self.file_path).create_backup() is None:
+            raise BackupFailedError(
+                "無法建立備份（備份目錄可能不可寫或空間不足），"
+                "為避免無法還原，已中止本次寫入。")
 
     # ------------------------------------------------------------------ #
     # 載入
@@ -233,13 +269,17 @@ class ExcelService:
         c_rep = cmap.get("report_type")
         c_qty = cmap.get("quantity")
         c_box = cmap.get("box_count")
+        c_mbox = cmap.get("merged_box")
+        c_transport = cmap.get("transport")
         c_created = cmap.get("created_at")
         c_del = cmap.get("deleted")
 
         for r in range(start, ws.max_row + 1):
+            # 修正(2026/10)：先前遇到軟刪除列直接 continue，導致其日期/月份
+            # 未更新 last_*，其後空白列會沿用到「刪除列之前」的值。改為先算
+            # 出日期/月份並更新 last_*，最後才決定是否跳過(不輸出)。
             mark_raw = ws.cell(row=r, column=c_del).value if c_del else None
-            if mark_raw is not None and str(mark_raw).strip().startswith("DEL:"):
-                continue  # 軟刪除列：資料保留但不再回傳顯示
+            is_deleted = mark_raw is not None and str(mark_raw).strip().startswith("DEL:")
             cells = {
                 "date": ws.cell(row=r, column=c_date).value if c_date else None,
                 "customer": ws.cell(row=r, column=c_cust).value if c_cust else None,
@@ -276,6 +316,9 @@ class ExcelService:
                 eff_month = eff_date.month
                 last_month = eff_month
 
+            if is_deleted:
+                continue  # 軟刪除列：資料保留但不輸出(已更新 last_* 供後續沿用)
+
             company = str(cells["company"] or "").strip()
 
             rec = OQCRecord(
@@ -298,6 +341,14 @@ class ExcelService:
             if c_box:
                 rec.box_count = helpers.to_int_number(
                     ws.cell(row=r, column=c_box).value)
+            if c_mbox:
+                raw_mbox = ws.cell(row=r, column=c_mbox).value
+                rec.merged_box = ("" if raw_mbox in (None, "")
+                                  else str(raw_mbox).strip())
+            if c_transport:
+                raw_tr = ws.cell(row=r, column=c_transport).value
+                rec.transport = ("" if raw_tr in (None, "")
+                                 else str(raw_tr).strip().upper())
             if c_created:
                 raw_created = ws.cell(row=r, column=c_created).value
                 if raw_created not in (None, ""):
@@ -311,7 +362,23 @@ class ExcelService:
         return records
 
     def all_document_numbers(self) -> list[str]:
-        return [r.document_number for r in self.read_all()]
+        """只掃「出通單號」欄取得全部單號（略過軟刪除列）。
+
+        修正(2026/10)：先前走 read_all() 解析整表所有欄位，只是為了取得單號
+        （供重複檢查），在大表上是明顯的額外成本；改為只讀單一欄位。
+        """
+        ws = self.worksheet
+        col = self.column_map.get("document_number")
+        if ws is None or not col:
+            return []
+        out: list[str] = []
+        for r in range(self.header_row + 1, ws.max_row + 1):
+            if self._is_row_deleted(r):
+                continue
+            v = ws.cell(row=r, column=col).value
+            if v is not None and str(v).strip() != "":
+                out.append(str(v).strip())
+        return out
 
     def all_customers(self) -> list[str]:
         seen: list[str] = []
@@ -330,11 +397,14 @@ class ExcelService:
     # 自動補欄(數量／箱數) — 需求 5：讓正式 Excel 自動長出這兩個欄位
     # ------------------------------------------------------------------ #
     def _insert_column_before(self, col: int) -> int:
-        """在 col 這一欄「前面」插入一整欄(整欄右移，列高／列寬／樣式都跟著走)。
+        """在 col 這一欄「前面」插入一整欄(儲存格右移)。
 
-        回傳「要寫表頭的欄號」。為了不動到既有資料，插入後會重新對應欄位，
-        讓 column_map 指向位移後的正確欄號。
-        若 col 已在最右側(無從插起)，則直接回傳右邊第一格空欄。
+        注意：openpyxl 的 insert_cols 會右移儲存格(含其樣式)，但**不會**可靠地
+        搬移欄寬、合併儲存格、公式參照或自動篩選範圍；因此補欄後另以
+        _style_header_like() 補表頭樣式、並明確設定欄寬(見 ensure_created_at_column)。
+
+        回傳「要寫表頭的欄號」。插入後會重新對應欄位，讓 column_map 指向位移後
+        的正確欄號；若 col 已在最右側(無從插起)，直接回傳右邊第一格空欄。
         """
         ws = self.worksheet
         if col <= ws.max_column:
@@ -361,6 +431,11 @@ class ExcelService:
         except Exception as exc:              # pragma: no cover
             log.warning("複製表頭樣式失敗(欄 %d): %s", col, exc)
 
+    def required_missing(self) -> list[str]:
+        """缺少的「寫入必要欄位」中文名稱（定位/身分/探測列所必需）。"""
+        need = {"document_number": "出通單號", "date": "日期", "customer": "客戶名稱"}
+        return [label for fld, label in need.items() if fld not in self.column_map]
+
     def missing_columns(self) -> list[str]:
         """回傳「尚未對應到」的可自動補欄位中文表頭(數量／箱數)。"""
         need = []
@@ -373,6 +448,17 @@ class ExcelService:
     def has_created_at_column(self) -> bool:
         """Excel 是否已有「登錄時間」欄(舊檔通常沒有)。"""
         return bool(self.column_map.get("created_at"))
+
+    def missing_all_columns(self) -> list[str]:
+        """「一鍵補欄」涵蓋且尚未存在的欄位中文表頭。
+
+        2026/10：一鍵補欄擴大為 數量／箱數／登錄時間／併箱／運送方式。
+        """
+        need = [("quantity", "數量"), ("box_count", "箱數"),
+                ("created_at", CREATED_AT_HEADER),
+                ("merged_box", MERGED_BOX_HEADER),
+                ("transport", TRANSPORT_HEADER)]
+        return [label for fld, label in need if fld not in self.column_map]
 
     @staticmethod
     def _field_of_header(header: str) -> str | None:
@@ -417,6 +503,80 @@ class ExcelService:
             self._refresh_column_map_from_sheet()
         return added
 
+    def ensure_save_columns(self) -> list[str]:
+        """儲存前確保「數量」「箱數」「登錄時間」欄都存在。
+
+        與 ensure_optional_columns() 的差異：
+          - ensure_optional_columns() 只處理 AUTO_ADDABLE_COLUMNS(數量／箱數)，
+            供［設定］頁的「一鍵補欄」沿用，行為完全不變。
+          - 本方法在其後追加「登錄時間」欄，讓**一般儲存流程**也能自動長出
+            這一欄；否則 Excel 沒有此欄時，_write_record_at() 會靜默跳過
+            不寫入，使用者會覺得「儲存時沒有出現登錄時間」。
+
+        回傳實際新增的表頭清單；兩個階段都不新增時為 []。
+        只調整表頭、完全不動既有資料(沿用同一套插入與樣式複製邏輯)。
+        """
+        added = self.ensure_optional_columns()
+        # 「登錄時間」不放在 AUTO_ADDABLE_COLUMNS，避免［設定］頁的補欄
+        # 說明文字與既有測試語意(僅數量/箱數)被改變。
+        if not self.column_map.get("created_at") \
+                and self.ensure_created_at_column():
+            added.append(CREATED_AT_HEADER)
+        # 「併箱」欄(2026/10)：與登錄時間同樣只在此自動補，不納入設定頁一鍵補欄。
+        if not self.column_map.get("merged_box") \
+                and self.ensure_merged_box_column():
+            added.append(MERGED_BOX_HEADER)
+        # 「運送方式」欄(2026/10，僅出口用)。
+        if not self.column_map.get("transport") \
+                and self.ensure_transport_column():
+            added.append(TRANSPORT_HEADER)
+        return added
+
+    def ensure_merged_box_column(self) -> int | None:
+        """確保「併箱」欄存在；缺欄則補在「刪除註記」左側(或最右)。
+
+        回傳新增的欄號；已存在或無法建立回 None。
+        只動表頭與欄寬，完全不影響既有資料。
+        """
+        ws = self.worksheet
+        if ws is None:
+            raise RuntimeError("尚未載入 Excel")
+        if self.column_map.get("merged_box"):
+            return None
+        col = self.column_map.get("deleted") or (ws.max_column + 1)
+        col = self._insert_column_before(col)
+        ws.cell(row=self.header_row, column=col).value = MERGED_BOX_HEADER
+        self._style_header_like(col)
+        try:
+            ws.column_dimensions[
+                openpyxl.utils.get_column_letter(col)].width = 10
+        except Exception:                     # pragma: no cover - 寬度非必要
+            pass
+        self._refresh_column_map_from_sheet()
+        return col
+
+    def ensure_transport_column(self) -> int | None:
+        """確保「運送方式」欄存在；缺欄則補在「刪除註記」左側(或最右)。
+
+        回傳新增的欄號；已存在或無法建立回 None。只動表頭與欄寬。
+        """
+        ws = self.worksheet
+        if ws is None:
+            raise RuntimeError("尚未載入 Excel")
+        if self.column_map.get("transport"):
+            return None
+        col = self.column_map.get("deleted") or (ws.max_column + 1)
+        col = self._insert_column_before(col)
+        ws.cell(row=self.header_row, column=col).value = TRANSPORT_HEADER
+        self._style_header_like(col)
+        try:
+            ws.column_dimensions[
+                openpyxl.utils.get_column_letter(col)].width = 10
+        except Exception:                     # pragma: no cover - 寬度非必要
+            pass
+        self._refresh_column_map_from_sheet()
+        return col
+
     def ensure_optional_columns_in_file(self, backup: bool = True) -> list[str]:
         """讀取檔案 → 缺欄則補上 → 存回。供［設定］頁一鍵補欄使用。
 
@@ -430,11 +590,36 @@ class ExcelService:
             self.close()
             return []
         if backup:
-            BackupService(self.file_path).create_backup()
+            self._backup_or_abort()
         added = self.ensure_optional_columns()
         if added:
             self._store()
             log.debug("已在工作表 [%s] 自動補欄: %s",
+                      self.sheet_name, "、".join(added))
+        self.close()
+        return added
+
+    def ensure_save_columns_in_file(self, backup: bool = True) -> list[str]:
+        """讀檔 → 補上「儲存流程」會用到的所有欄位(數量/箱數/登錄時間/併箱/運送方式)
+        → 存回。供［設定］頁「一鍵補欄」使用。
+
+        與 ensure_optional_columns_in_file() 的差異：後者只補 AUTO_ADDABLE_COLUMNS
+        (數量/箱數)；本方法等同「儲存一筆」時會自動長出的欄位，讓使用者不必先存一筆。
+        回傳新增的表頭清單；檔案不存在或無法開啟會直接往外拋。
+        """
+        if not os.path.exists(self.file_path):
+            raise FileNotFoundError(f"找不到 Excel 檔：{self.file_path}")
+        self.ensure_writable()
+        self.load()
+        if not self.missing_all_columns():
+            self.close()
+            return []
+        if backup:
+            self._backup_or_abort()
+        added = self.ensure_save_columns()
+        if added:
+            self._store()
+            log.debug("已在工作表 [%s] 一鍵補欄: %s",
                       self.sheet_name, "、".join(added))
         self.close()
         return added
@@ -476,7 +661,7 @@ class ExcelService:
             self.close()
             return []
         if backup:
-            BackupService(self.file_path).create_backup()
+            self._backup_or_abort()
         col = self.ensure_created_at_column()
         added = [CREATED_AT_HEADER] if col else []
         if added:
@@ -509,16 +694,34 @@ class ExcelService:
     # ------------------------------------------------------------------ #
     # 寫入前定位驗證（防止 Excel 被外部插列/排序後「改錯列」）
     # ------------------------------------------------------------------ #
+    def _is_row_deleted(self, row: int) -> bool:
+        """該列是否為軟刪除列（刪除註記以 DEL: 開頭）。"""
+        ws = self.worksheet
+        col = self.column_map.get("deleted")
+        if ws is None or not col:
+            return False
+        v = ws.cell(row=row, column=col).value
+        return v is not None and str(v).strip().startswith("DEL:")
+
     def _doc_at_row(self, row: int) -> str:
-        """讀取指定列目前的出通單號（供寫入前比對用）。"""
+        """讀取指定列目前的出通單號（該列已軟刪除則回空）。
+
+        N-1(2026/10)：與 _rows_with_document 一致，軟刪除列不算有效單號，
+        避免 resolve_row_for 在列位移時把更新寫進已刪除的舊列。
+        """
         ws = self.worksheet
         col = self.column_map.get("document_number")
-        if ws is None or not col:
+        if ws is None or not col or self._is_row_deleted(row):
             return ""
         return str(ws.cell(row=row, column=col).value or "").strip()
 
     def _rows_with_document(self, document_number: str) -> list[int]:
-        """掃描工作表，回傳所有「出通單號 == document_number」的列號。"""
+        """掃描工作表，回傳所有「出通單號 == document_number」且**未被軟刪除**
+        的列號。
+
+        修正(2026/10)：軟刪除列仍在工作表上，先前會被計入單號重複，造成
+        「軟刪除後重打同單號再編輯」被誤判為多筆而中止；改為排除。
+        """
         ws = self.worksheet
         col = self.column_map.get("document_number")
         target = helpers.clean_text(document_number, upper=True)
@@ -526,6 +729,8 @@ class ExcelService:
             return []
         hits: list[int] = []
         for r in range(self.header_row + 1, ws.max_row + 1):
+            if self._is_row_deleted(r):
+                continue
             raw = ws.cell(row=r, column=col).value
             if helpers.clean_text(str(raw or "").strip(), upper=True) == target:
                 hits.append(r)
@@ -568,9 +773,13 @@ class ExcelService:
     # ------------------------------------------------------------------ #
     # 新增 / 修改 / 刪除(確認未鎖定→備份→寫入→儲存)
     # ------------------------------------------------------------------ #
-    def add_record(self, record: OQCRecord) -> int:
+    def add_record(self, record: OQCRecord, ensure_columns: bool = False) -> int:
         self._prepare_write()
-        BackupService(self.file_path).create_backup()
+        self._backup_or_abort()
+        # #20：補欄改在「通過鎖定/必要欄位/mtime 檢查且已備份」之後才動記憶體，
+        # 確保補欄前的原始檔已被備份，且檢查失敗時不會留下半改動的記憶體狀態。
+        if ensure_columns:
+            self.ensure_save_columns()
         # 登錄時間：新增時自動以「按下儲存的當下」記錄(呼叫端未帶才補)
         if record.created_at is None and not (record.created_at_text or "").strip():
             record.created_at = datetime.now()
@@ -588,7 +797,8 @@ class ExcelService:
         return row
 
     def update_record(self, excel_row: int, record: OQCRecord,
-                      expected_doc: str | None = None) -> None:
+                      expected_doc: str | None = None,
+                      ensure_columns: bool = False) -> None:
         """更新既有列。
 
         expected_doc（R1 修正）：**編輯前的原始出通單號**，只用來確認
@@ -602,7 +812,10 @@ class ExcelService:
         identity_doc = expected_doc if expected_doc is not None \
             else record.document_number
         row = self.resolve_row_for(excel_row, identity_doc)
-        BackupService(self.file_path).create_backup()
+        self._backup_or_abort()
+        # #20：補欄在備份後、寫入前處理(見 add_record 說明)。
+        if ensure_columns:
+            self.ensure_save_columns()
         self._write_record_at(record, row, copy_from=row)
         self._store()
         log.info("更新列 %d: %s (公司=%s, 登錄=%s)", row,
@@ -645,7 +858,7 @@ class ExcelService:
         row = excel_row
         if document_number is not None:
             row = self.resolve_row_for(excel_row, document_number)
-        BackupService(self.file_path).create_backup()
+        self._backup_or_abort()
         col = self._ensure_delete_marker_col()
         if col:
             stamp = datetime.now().strftime("%Y/%m/%d")
@@ -653,17 +866,28 @@ class ExcelService:
         self._store()
         log.info("軟刪除列 %d (標記 DEL:%s)", row, datetime.now().strftime("%Y/%m/%d"))
 
-    def delete_record(self, excel_row: int) -> None:
+    def delete_record(self, excel_row: int,
+                      document_number: str | None = None) -> None:
+        """硬刪除(把已知欄位清為 None)。
+
+        #26(2026/10)：新增 document_number 參數；帶入時先以 resolve_row_for
+        確認該列仍為同一筆(與 soft_delete_record 一致)，避免 Excel 被外部插列/
+        排序後清到錯誤的列。未帶時維持舊行為(相容既有呼叫/測試)。UI 目前一律
+        走軟刪除，此方法僅保留作為內部/測試用途。
+        """
         if self.worksheet is None:
             raise RuntimeError("尚未載入 Excel")
         self._prepare_write()
-        BackupService(self.file_path).create_backup()
+        row = excel_row
+        if document_number is not None:
+            row = self.resolve_row_for(excel_row, document_number)
+        self._backup_or_abort()
         for fld in FIELD_ORDER:
             c = self.column_map.get(fld)
             if c:
-                self.worksheet.cell(row=excel_row, column=c).value = None
+                self.worksheet.cell(row=row, column=c).value = None
         self._store()
-        log.info("刪除列 %d", excel_row)
+        log.info("刪除列 %d", row)
 
     @staticmethod
     def _pure_date(value) -> datetime | None:
@@ -708,7 +932,7 @@ class ExcelService:
             ws.cell(row=row, column=cmap["shipment_type"]).value = record.shipment_type
         if cmap.get("report_type"):
             ws.cell(row=row, column=cmap["report_type"]).value = \
-                helpers.report_text_to_value(record.report_type)
+                helpers.report_text_to_cell_value(record.report_type)
         # 數量／箱數：Excel 無此欄時略過(相容舊格式)；0 視為未填(留白)
         if cmap.get("quantity"):
             ws.cell(row=row, column=cmap["quantity"]).value = \
@@ -716,6 +940,14 @@ class ExcelService:
         if cmap.get("box_count"):
             ws.cell(row=row, column=cmap["box_count"]).value = \
                 int(record.box_count or 0) or None
+        # 併箱代號(2026/10)：空白＝不併箱；同代號+同客戶名稱視為同一箱
+        if cmap.get("merged_box"):
+            ws.cell(row=row, column=cmap["merged_box"]).value = \
+                (str(record.merged_box).strip() or None)
+        # 運送方式(2026/10，僅出口)：AIR / BOAT；國內或未填留白
+        if cmap.get("transport"):
+            tr = str(getattr(record, "transport", "") or "").strip().upper()
+            ws.cell(row=row, column=cmap["transport"]).value = (tr or None)
         # 登錄時間：按下儲存的那一刻(含時分秒)，成為寫入時間戳；
         # Excel 無此欄時略過(相容舊格式)。
         if cmap.get("created_at"):
@@ -764,18 +996,37 @@ class ExcelService:
             log.warning("複製格式失敗(%d→%d): %s", src_row, dst_row, exc)
 
     def _store(self):
+        # 寫入前「最後一次」確認檔案未被外部修改(#20 之後補欄改在檢查後才動記憶體，
+        # 故在真正寫檔前再比對一次 mtime，確保整段操作期間都沒有被他人改寫)。
+        self.ensure_source_unchanged()
+        # 修正(2026/10)：改為原子寫入(寫同目錄暫存檔 → os.replace 覆蓋)，
+        # 避免直接覆寫時若中斷(斷電/當機)造成正式 Excel 損毀。
+        tmp = f"{self.file_path}.tmp"
         try:
-            self.workbook.save(self.file_path)
+            self.workbook.save(tmp)
+            os.replace(tmp, self.file_path)
         except PermissionError as exc:
+            self._cleanup_tmp(tmp)
             raise ExcelLockedError(
                 f"無法寫入 Excel：{os.path.basename(self.file_path)} "
                 "可能正在 Microsoft Excel 中開啟，請關閉後重試。") from exc
+        except OSError:
+            self._cleanup_tmp(tmp)
+            raise
         # R3：這次寫入是「我們自己」造成的變更；寫完立即更新基準 mtime，
         # 否則同一份 workbook 後續的寫入會被誤判為外部修改而遭擋下。
         try:
             self.loaded_mtime = os.path.getmtime(self.file_path)
         except OSError:                      # pragma: no cover - 防禦性
             self.loaded_mtime = None
+
+    @staticmethod
+    def _cleanup_tmp(tmp: str) -> None:
+        try:
+            if os.path.exists(tmp):
+                os.remove(tmp)
+        except OSError:                      # pragma: no cover - 防禦性
+            pass
 
     def close(self):
         try:

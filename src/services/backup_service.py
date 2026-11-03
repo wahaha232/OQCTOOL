@@ -103,7 +103,10 @@ class BackupService:
             return
         # 依「檔名內的時間戳＋序號」排序（由舊到新），而非檔案 mtime：
         # shutil.copy2() 會保留來源檔的 mtime，用 mtime 排會誤判備份新舊。
-        candidates.sort(key=lambda t: t[1])
+        # 修正(2026/10)：先前 sort key 為 match.groups()，但樣式無捕獲群組
+        # → 恆為空 tuple，等於沒排序，可能刪到較新的備份。改為以捕獲到的
+        # 數字欄位組出可比較的 tuple。
+        candidates.sort(key=lambda t: self._sort_key(t[1]))
         to_delete = candidates[:max(0, len(candidates) - self.keep)]
         for path, _ in to_delete:
             try:
@@ -111,6 +114,16 @@ class BackupService:
                 log.info("已刪除超過保留數量之舊備份: %s", path)
             except OSError as exc:
                 log.warning("無法刪除舊備份 %s: %s", path, exc)
+
+    @staticmethod
+    def _sort_key(groups) -> tuple:
+        """檔名時間戳的可比較鍵：(日期, 時間, 毫秒, 序號)。"""
+        date_s, time_s, ms_s = groups[0], groups[1], groups[2]
+        seq = groups[3] if len(groups) > 3 and groups[3] else "0"
+        try:
+            return (date_s, time_s, int(ms_s), int(seq))
+        except (TypeError, ValueError):           # pragma: no cover - 防禦性
+            return (date_s, time_s, 0, 0)
 
     @staticmethod
     def _backup_name_pattern(base_name: str) -> re.Pattern:
@@ -121,9 +134,10 @@ class BackupService:
             同名衝突時再加上 _{序號}
         以精確樣式比對，不使用 startswith(stem)——否則 OQC.xlsx 的清理會把
         OQC_2025.xlsx 的備份也當成自己的，造成誤刪。
+        時間戳各段以捕獲群組包住，供 _sort_key 依數字排序。
         """
         stem, ext = os.path.splitext(base_name)
         return re.compile(
-            rf"^{re.escape(stem)}_\d{{8}}_\d{{6}}_\d{{3}}(?:_\d+)?"
+            rf"^{re.escape(stem)}_(\d{{8}})_(\d{{6}})_(\d{{3}})(?:_(\d+))?"
             rf"{re.escape(ext)}$")
 

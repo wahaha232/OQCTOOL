@@ -11,6 +11,28 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 
+def _install_excepthook() -> None:
+    """安裝全域例外攔截（2026/10）：windowed 打包後例外不會顯示，
+    traceback 也會遺失；這裡記入 log 並在 GUI 顯示簡短訊息。"""
+    import traceback
+
+    from src.utils.logger import get_logger
+    _log = get_logger("main")
+
+    def _hook(exc_type, exc, tb):
+        _log.error("未捕捉例外: %s", exc, exc_info=(exc_type, exc, tb))
+        try:
+            from PySide6.QtWidgets import QApplication, QMessageBox
+            if QApplication.instance() is not None:
+                QMessageBox.critical(
+                    None, "程式發生錯誤",
+                    f"{exc_type.__name__}: {exc}\n\n詳細資訊已寫入 logs/。")
+        except Exception:
+            pass
+
+    sys.excepthook = _hook
+
+
 def run() -> int:
     from PySide6.QtWidgets import QApplication, QMessageBox
 
@@ -22,6 +44,7 @@ def run() -> int:
     from src.version import APP_NAME, __version__
 
     app = QApplication(sys.argv)
+    _install_excepthook()
     app.setApplicationName(APP_NAME)
     app.setApplicationVersion(__version__)   # 版本號(單一來源：src/version.py)
     app.setApplicationDisplayName(APP_NAME)

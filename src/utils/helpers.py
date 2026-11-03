@@ -5,6 +5,7 @@
 """
 from __future__ import annotations
 
+import re
 from datetime import date, datetime, timedelta
 
 # ------------------------------------------------------------------ #
@@ -51,9 +52,22 @@ def to_int_number(value, default: int = 0) -> int:
     text = str(value).strip().replace(",", "").replace("，", "")
     if not text:
         return default
+    # 修正(2026/10)：像「1200 箱」這種「數字+單位」先前直接 int(float()) 失敗
+    # 而回 0，編輯後該欄會被清空。改為擷取字串中第一段數字。
+    # 另支援 K/KK 單位：'2K'→2000、'1.5K'→1500、'3KK'→3000000
+    # (先前只取第一段數字，會把 '2K' 讀成 2、'1.5K' 讀成 1)。
+    upper = text.upper()
+    mult = 1
+    if upper.endswith("KK"):
+        mult, text = 1_000_000, text[:-2]
+    elif upper.endswith("K"):
+        mult, text = 1_000, text[:-1]
+    m = re.search(r"[-+]?\d+(?:\.\d+)?", text)
+    if not m:
+        return default
     try:
-        return int(float(text))
-    except (TypeError, ValueError):
+        return int(round(float(m.group()) * mult))
+    except (TypeError, ValueError, OverflowError):
         return default
 
 
@@ -69,11 +83,15 @@ def format_qty(value, blank_zero: bool = False) -> str:
     4500          ``4.5K``
     3000000       ``3KK``
     1200          ``1.2K``
-    250           ``250``
+    600           ``0.6K``
+    450           ``0.45K``
+    9             ``0.009K``
     0             ``0`` (blank_zero=True 時為 ``""``)
     ============  ==========
 
-    - 未達 1,000 不加綴字，直接顯示原數字（不插千分位，方便與 K 並讀）。
+    - **一律以 K 為單位**：未達 1,000 者也以 ``0.xxxK`` 呈現(600→``0.6K``、
+      450→``0.45K``、9→``0.009K``)；1,000 ~ 999,999 以 ``K`` 表示；
+      1,000,000 以上以 ``KK`` 表示。
     - 1,000 ~ 999,999 以 ``K`` 表示(1000 為一單位)；1,000,000 以上以 ``KK``
       表示(1,000,000 為一單位)。
     - **不做四捨五入、不限制小數位數**：縮寫後的小數全部完整保留，
@@ -115,13 +133,132 @@ def format_qty(value, blank_zero: bool = False) -> str:
         return f"{sign}{_scaled(a, 1_000_000)}KK"
     if a >= 1_000:
         return f"{sign}{_scaled(a, 1_000)}K"
-    return f"{sign}{_trim(a)}"
+    if a == 0:
+        return "0"
+    # 不足 1,000：以 0.xxxK 呈現(600→0.6K、450→0.45K、9→0.009K)。
+    # 以純字串處理(整數 ÷ 1000 的 3 位小數後去尾 0)，避免浮點誤差。
+    digits = f"{a:03d}".rstrip("0")
+    return f"{sign}0.{digits}K"
 
 
 def report_text_to_value(report_text: str | None) -> str:
     """'紙本'/'電子'/'紙本+電子'(或全形加號) -> Excel 值 '1'/'2'/'1+2'。"""
     t = clean_text(report_text)
     return REPORT_TYPE_MAP.get(t, "")
+
+
+def report_text_to_cell_value(report_text: str | None):
+    """報告類型 -> 寫入 Excel 的值。
+
+    #21(2026/10)：先前一律以字串 "1"/"2" 寫入，與既有數字欄混型。改為
+    '1'/'2' 以**整數**寫入(與 Excel 既有數字一致)、'紙本＋電子' 以 '1+2'
+    字串、空白寫 None(清空)。
+    """
+    v = report_text_to_value(report_text)
+    if not v:
+        return None
+    return int(v) if v.isdigit() else v
+
+
+# ---------------------------------------------------------------------- #
+# 箱數統計(併箱去重，2026/10)
+# ---------------------------------------------------------------------- #
+def _merged_key(record):
+    """併箱群組鍵：同 (客戶名稱, 日期, 併箱代號) 視為同一箱（不分大小寫）。
+
+    代號空白回 None。含「日期」是為了避免同客戶、同代號跨日被誤併成 1 箱；
+    大小寫以 casefold 正規化，避免 ABC/a1 與 abc/A1 被拆成兩箱。
+    """
+    code = str(getattr(record, "merged_box", "") or "").strip()
+    if not code:
+        return None
+    cust = str(getattr(record, "customer", "") or "").strip().casefold()
+    d = getattr(record, "date", None)
+    if d is None:
+        dkey = ""
+    else:
+        try:
+            dkey = d.date().isoformat()
+        except AttributeError:
+            dkey = d.isoformat()
+    return (cust, dkey, code.casefold())
+
+
+def effective_box_count(records) -> int:
+    """箱數合計(併箱去重)。
+
+    規則：填了「併箱代號」的列，同一 (客戶名稱, 代號) 只計 1 箱；
+    未填代號的列則各計其「箱數」。供首頁「箱數合計」與統計頁箱數使用。
+    """
+    total = 0
+    seen = set()
+    for r in records or []:
+        key = _merged_key(r)
+        if key is None:
+            total += int(getattr(r, "box_count", 0) or 0)
+        elif key not in seen:
+            seen.add(key)
+            total += 1
+    return total
+
+
+def effective_box_count_by_shipment(records) -> dict:
+    """依「出口／國內」計算併箱去重後的箱數。"""
+    out = {"出口": 0, "國內": 0}
+    seen = set()
+    for r in records or []:
+        sh = getattr(r, "shipment_type", "")
+        if sh not in out:
+            continue
+        key = _merged_key(r)
+        if key is None:
+            out[sh] += int(getattr(r, "box_count", 0) or 0)
+        elif key not in seen:
+            seen.add(key)
+            out[sh] += 1
+    return out
+
+
+def merged_box_conflict(records, record) -> str:
+    """檢查併箱代號是否與既有列衝突。
+
+    規則：同一「併箱代號」若已用於**不同客戶名稱**（或不同出貨別）的列，
+    會造成箱數統計誤差。回傳提示文字；無衝突或未填代號回 ""。
+    - 編輯既有列時以 excel_row 排除「修改前的自己」，避免假衝突。
+    - 代號／客戶名稱以 casefold 比對(不分大小寫)。
+    """
+    code = str(getattr(record, "merged_box", "") or "").strip()
+    cust = str(getattr(record, "customer", "") or "").strip()
+    ship = str(getattr(record, "shipment_type", "") or "").strip()
+    target_row = getattr(record, "excel_row", None)
+    if not code or not cust:
+        return ""
+    for r in records or []:
+        if r is record:
+            continue
+        if target_row is not None and getattr(r, "excel_row", None) == target_row:
+            continue                          # 編輯既有列 → 排除修改前的自己
+        if str(getattr(r, "merged_box", "") or "").strip().casefold() != code.casefold():
+            continue
+        rc = str(getattr(r, "customer", "") or "").strip()
+        if rc and rc.casefold() != cust.casefold():
+            return (f"併箱代號「{code}」已用於不同客戶（{rc}），\n"
+                    f"此筆客戶為「{cust}」。不同客戶不會被算成同一箱。")
+        rs = str(getattr(r, "shipment_type", "") or "").strip()
+        if ship and rs and rs != ship:
+            return (f"併箱代號「{code}」已用於不同出貨別（{rs} vs {ship}），\n"
+                    "不同出貨別建議分開併箱，避免箱數統計誤差。")
+    return ""
+
+
+def box_display(box_count, merged_code) -> str:
+    """箱數顯示：有併箱代號時加註「[併:代號]」，方便與去重後箱數核對。"""
+    n = int(box_count or 0)
+    base = f"{n:,}" if n else ""
+    code = str(merged_code or "").strip()
+    if code:
+        return (f"{base} [併:{code}]" if base else f"[併:{code}]")
+    return base
 
 
 def report_value_to_text(excel_value) -> str:

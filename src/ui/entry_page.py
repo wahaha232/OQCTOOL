@@ -9,16 +9,20 @@ from datetime import datetime
 
 from PySide6.QtCore import QDate, QTimer, QStringListModel, Qt
 from PySide6.QtGui import QKeySequence, QShortcut
-from PySide6.QtWidgets import (QCheckBox, QComboBox, QCompleter,
+from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QCompleter,
                                QFrame, QGridLayout, QHBoxLayout, QLabel,
                                QLineEdit, QMessageBox, QPushButton, QRadioButton,
                                QVBoxLayout, QWidget)
 
 from src.models.oqc_record import OQCRecord
 from src.services import company_detector as cd
+from src.services import keyword_service as kws
 from src.services import validation_service as vs
-from src.services.excel_service import ExcelLockedError
+from src.services.excel_service import (ExcelLockedError,
+                                        ExcelSourceChangedError)
 from src.ui.app_context import AppContext
+from src.ui.keyword_manager_dialog import prompt_new_rule
+from src.ui.keyword_warning import confirm_keyword_warnings
 from src.ui.widgets import NumberBox, SafeDateEdit
 from src.utils import helpers
 from src.utils.logger import get_logger
@@ -31,6 +35,10 @@ class EntryPage(QWidget):
         super().__init__(parent)
         self.context = context
         self._company_detected = None
+        # 加入關鍵字規則時，暫時抑制提示視窗(避免清空/重建欄位時誤跳)。
+        self._suspend_rule_prompt = False
+        # N-4：已按「取消」不再詢問的客戶(小寫)；避免同一客戶每筆登打都彈窗。
+        self._declined_rule_customers = set()
         # 跨日偵測：命名與 HomePage/MainWindow 一致(_today_marker)，
         # 避免同一個概念在不同頁面用不同名字造成誤解。
         # 型別維持 QDate，因為此頁日期欄位是 SafeDateEdit(QDateEdit)。
@@ -132,6 +140,8 @@ class EntryPage(QWidget):
         le.setPlaceholderText("輸入或搜尋客戶 (可直接貼上)")
         le.setCompleter(self._cust_completer)
         grid.addWidget(self.customer_combo, 1, 1)
+        # 客戶名稱輸入完成(離開欄位/按 Enter) → 詢問是否加入關鍵字警告清單。
+        le.editingFinished.connect(self._on_customer_committed)
 
         # 出通單號
         self._field_label(grid, 2, "出通單號")
@@ -151,15 +161,31 @@ class EntryPage(QWidget):
         self.company_status.setStyleSheet("color:#2E7D32;")
         grid.addWidget(self.company_status, 4, 1)
 
-        # 出口／國內
+        # 出口／國內(+ 出口運送方式 AIR/BOAT，2026/10)
         self._field_label(grid, 5, "出口／國內")
         ship = QHBoxLayout()
         self.radio_export = QRadioButton("出口")
         self.radio_domestic = QRadioButton("國內")
         ship.addWidget(self.radio_export)
         ship.addWidget(self.radio_domestic)
+        ship.addSpacing(24)
+        ship.addWidget(QLabel("運送方式(出口)"))
+        self.radio_air = QRadioButton("AIR")
+        self.radio_boat = QRadioButton("BOAT")
+        ship.addWidget(self.radio_air)
+        ship.addWidget(self.radio_boat)
         ship.addStretch(1)
         grid.addLayout(ship, 5, 1)
+        # 兩組互斥：出口/國內 與 AIR/BOAT 各一組(避免四顆 radio 互相排除)。
+        self._ship_group = QButtonGroup(self)
+        self._ship_group.addButton(self.radio_export)
+        self._ship_group.addButton(self.radio_domestic)
+        self._transport_group = QButtonGroup(self)
+        self._transport_group.addButton(self.radio_air)
+        self._transport_group.addButton(self.radio_boat)
+        self.radio_air.setEnabled(False)
+        self.radio_boat.setEnabled(False)
+        self.radio_export.toggled.connect(self._on_ship_changed)
 
         # 報告類型(非必填：並非每家客戶都隨貨附報告，可留空)
         self._field_label(grid, 6, "報告類型（非必填）")
@@ -170,6 +196,11 @@ class EntryPage(QWidget):
         rep.addWidget(self.chk_electronic)
         rep.addStretch(1)
         grid.addLayout(rep, 6, 1)
+        # 勾選報告類型 → 自動把該報告類型加入關鍵字警告清單(若尚無對應規則)。
+        self.chk_paper.toggled.connect(
+            lambda checked: self._on_report_type_toggled("紙本", checked))
+        self.chk_electronic.toggled.connect(
+            lambda checked: self._on_report_type_toggled("電子", checked))
 
         # 數量 / 箱數(非必填；儲存後會同步到首頁的區間統計)
         # 使用 NumberBox：可打字輸入、上下按鈕可長按連發，
@@ -192,6 +223,17 @@ class EntryPage(QWidget):
         num_row.addSpacing(12)
         num_row.addWidget(QLabel("箱數"))
         num_row.addWidget(self.box_edit)
+        # 併箱代號(2026/10，非必填)：同代號+同客戶名稱 → 視為同一箱
+        num_row.addSpacing(12)
+        num_row.addWidget(QLabel("併箱"))
+        self.merged_box_edit = QLineEdit()
+        self.merged_box_edit.setPlaceholderText("代號(留空=不併箱)")
+        self.merged_box_edit.setMaxLength(12)
+        self.merged_box_edit.setFixedWidth(130)
+        self.merged_box_edit.setToolTip(
+            "同一客戶名稱 + 同一代號 → 視為同一箱，箱數統計只計 1 箱。\n"
+            "留空＝不併箱（各計其箱數）。")
+        num_row.addWidget(self.merged_box_edit)
         num_row.addStretch(1)
         grid.addLayout(num_row, 7, 1)
 
@@ -297,20 +339,106 @@ class EntryPage(QWidget):
         self.company_status.setText(status_text)
 
     def clear_form(self):
+        # 清空欄位時抑制「加入關鍵字規則」提示(避免 setCurrentText 觸發)。
+        self._suspend_rule_prompt = True
         today = QDate.currentDate()
         self._today_marker = today
         self.date_edit.setDate(today)
         self.customer_combo.setCurrentText("")
         self.doc_edit.clear()
+        # 互斥群組內無法用 setChecked(False) 取消已勾選的按鈕(會被忽略)，
+        # 須先暫時關閉互斥；否則「出口」仍勾著但 AIR/BOAT 被停用，
+        # 再點出口也不會觸發 toggled，只能先切國內再切回來(2026/11 修正)。
+        self._ship_group.setExclusive(False)
         self.radio_export.setChecked(False)
         self.radio_domestic.setChecked(False)
+        self._ship_group.setExclusive(True)
+        self._on_ship_changed()          # 依出口/國內同步 AIR/BOAT(清空並停用)
         self.chk_paper.setChecked(False)
         self.chk_electronic.setChecked(False)
         self.quantity_edit.setValue(0)
         self.box_edit.setValue(0)
+        self.merged_box_edit.clear()
         self._company_detected = cd.CompanyDetectionResult(None, None, "empty")
         self._set_company_state("", "請先輸入出通單號。", warn=False)
         self._sync_created_at_label()
+        self._suspend_rule_prompt = False
+
+    def _prompt_rule(self, scope: str, keyword: str, match: str,
+                     reason: str = "") -> bool:
+        """開啟預填的規則編輯對話框；由使用者確認後才加入關鍵字警告清單。
+
+        - 已存在同範圍＋同關鍵字 → prompt_new_rule 直接略過(不跳窗打擾)。
+        - 寫入失敗由 prompt_new_rule 顯示訊息；此處只記 log。
+        回傳是否「成功加入」。
+        """
+        if self._suspend_rule_prompt:
+            return False
+        try:
+            added = prompt_new_rule(self, self.context.settings, scope, keyword,
+                                    match=match, reason=reason)
+        except Exception as exc:                    # pragma: no cover - 防禦性
+            log.warning("加入關鍵字規則失敗(%s/%s): %s", scope, keyword, exc)
+            return False
+        if added:
+            log.info("已加入關鍵字警告規則：%s=%s", scope, keyword)
+        return bool(added)
+
+    def _on_ship_changed(self):
+        """出口／國內切換：只有「出口」時可選運送方式(AIR/BOAT)；切到國內清空。"""
+        is_export = self.radio_export.isChecked()
+        self.radio_air.setEnabled(is_export)
+        self.radio_boat.setEnabled(is_export)
+        if not is_export:
+            self._transport_group.setExclusive(False)
+            self.radio_air.setChecked(False)
+            self.radio_boat.setChecked(False)
+            self._transport_group.setExclusive(True)
+
+    def _on_report_type_toggled(self, report_type: str, checked: bool):
+        """勾選「紙本／電子」→ 跳出預填的規則對話框(範圍=報告類型、完全符合)。"""
+        if not checked:
+            return
+        self._prompt_rule(kws.REPORT_TYPE_SCOPE, report_type, "exact",
+                          kws.report_type_reason(report_type))
+        # 雙選時另建「紙本＋電子」規則，否則雙選紀錄(完全符合)不會觸發警告。
+        if self.chk_paper.isChecked() and self.chk_electronic.isChecked():
+            self._prompt_rule(kws.REPORT_TYPE_SCOPE, "紙本＋電子", "exact",
+                              kws.report_type_reason("紙本＋電子"))
+
+    def _refresh_other_pages(self):
+        """寫入成功後，請主視窗重繪其他頁面(首頁/紀錄管理/統計)。
+
+        修正(2026/10)：先前存檔只更新 context.current_records，其他頁面要等
+        手動刷新才反映，使用者會以為「新資料沒進去」。
+        """
+        win = self.window()
+        fn = (getattr(win, "refresh_data_pages", None)
+              or getattr(win, "refresh_all_pages", None))
+        if callable(fn):
+            try:
+                fn()
+            except Exception as exc:                # pragma: no cover - 防禦性
+                log.warning("刷新其他頁面失敗: %s", exc)
+
+    def _on_customer_committed(self):
+        """客戶名稱輸入完成 → 詢問是否加入關鍵字規則(範圍=客戶名稱)。
+
+        N-4(2026/10)：使用者按「取消」後記住該客戶，本次執行不再詢問，
+        避免同一客戶每筆登打都彈窗打斷動線。
+        """
+        if self._suspend_rule_prompt:
+            return
+        name = self.customer_combo.currentText().strip()
+        if not name:
+            return
+        key = name.casefold()
+        if key in self._declined_rule_customers:
+            return
+        if self._prompt_rule("客戶名稱", name, "contains_ci", ""):
+            self._declined_rule_customers.discard(key)
+        else:
+            self._declined_rule_customers.add(key)
 
     def refresh_data(self):
         self._update_customer_suggestions()
@@ -321,6 +449,13 @@ class EntryPage(QWidget):
         doc = helpers.clean_text(self.doc_edit.text()).upper()
         ship = ("出口" if self.radio_export.isChecked()
                 else "國內" if self.radio_domestic.isChecked() else "")
+        # 運送方式：僅出口可選(AIR/BOAT 擇一)；國內或未選 = 空
+        transport = ""
+        if ship == "出口":
+            if self.radio_air.isChecked():
+                transport = "AIR"
+            elif self.radio_boat.isChecked():
+                transport = "BOAT"
         papers = []
         if self.chk_paper.isChecked():
             papers.append("紙本")
@@ -333,7 +468,9 @@ class EntryPage(QWidget):
                         customer=customer, company="", document_number=doc,
                         shipment_type=ship, report_type=report_text,
                         quantity=self.quantity_edit.value(),
-                        box_count=self.box_edit.value())
+                        box_count=self.box_edit.value(),
+                        merged_box=self.merged_box_edit.text().strip(),
+                        transport=transport)
         # 登錄時間：按下儲存(或 Ctrl+S)的當下，精確到秒
         rec.created_at = datetime.now()
         return rec
@@ -383,6 +520,21 @@ class EntryPage(QWidget):
                 return
             rec.company = chosen
 
+        # 關鍵字警告：在**任何 Excel 讀寫之前**比對；取消即中止本次操作
+        # (不載入、不備份、不寫入)。多個命中已於 confirm_keyword_warnings 彙整。
+        # 公司欄在此先以判別結果補齊(known 前綴先前尚未指派)，供比對使用。
+        rec.company = rec.company or (det.company or "")
+        hits = kws.check_record(rec, ctx.settings)
+        if hits and not confirm_keyword_warnings(self, hits, "新增紀錄"):
+            return
+
+        # 併箱驗證：同一代號若已用於不同客戶名稱 → 警告(可繼續)
+        conflict = helpers.merged_box_conflict(ctx.current_records, rec)
+        if conflict and QMessageBox.question(
+                self, "併箱代號提醒", conflict + "\n\n仍要儲存嗎？",
+                QMessageBox.Yes | QMessageBox.No) != QMessageBox.Yes:
+            return
+
         # 讀取既有單號以供重複檢查
         # 注意：這裡刻意「不要」在此先 svc.close()；接著的寫入必須沿用同一份
         # 已載入的 workbook，否則會為了檢查重複再多開一次整個 Excel
@@ -417,13 +569,22 @@ class EntryPage(QWidget):
             rec.company = det.company or rec.company
         try:
             # 沿用上面已載入的 svc（不再重新 load 整個 Excel）
-            self._ensure_quantity_columns(svc, ctx)
-            svc.add_record(rec)
+            # #20：補欄改由 add_record 在「檢查+備份」之後處理，避免在檢查/備份前
+            # 就修改記憶體表頭。
+            ensure_cols = ctx.settings.get_bool("auto_add_columns", True)
+            svc.add_record(rec, ensure_columns=ensure_cols)
             svc.close()
         except ExcelLockedError as exc:
             log.error("Excel 鎖定: %s", exc)
             svc.close()
             QMessageBox.warning(self, "無法寫入 Excel", str(exc))
+            return
+        except ExcelSourceChangedError as exc:
+            # R3：載入後檔案被其他程式修改 → 不覆蓋，重新載入最新資料。
+            log.warning("Excel 已被修改: %s", exc)
+            svc.close()
+            QMessageBox.warning(self, "Excel 已被修改", str(exc))
+            ctx.reload()
             return
         except Exception as exc:
             log.error("儲存失敗: %s", exc)
@@ -435,6 +596,7 @@ class EntryPage(QWidget):
             return
 
         ctx.reload()
+        self._refresh_other_pages()
         QMessageBox.information(self, "完成",
                                 f"✓ OQC 紀錄已成功儲存\n"
                                 f"出通單號：{rec.document_number}\n公司：{rec.company}"
@@ -443,23 +605,8 @@ class EntryPage(QWidget):
         self.clear_form()
 
     @staticmethod
-    def _ensure_quantity_columns(svc, ctx) -> list[str]:
-        """需求 5：寫入前若 Excel 缺「數量」「箱數」欄，自動補上(先備份)。
-
-        由［設定］的「寫入時自動補上」開關控制(預設開啟)；
-        補欄失敗(例如被鎖定)不阻擋儲存流程，只是該筆數量/箱數不寫入。
-        """
-        if not ctx.settings.get_bool("auto_add_columns", True):
-            return []
-        try:
-            return svc.ensure_optional_columns()
-        except Exception as exc:                # pragma: no cover - 保險
-            log.warning("自動補欄略過: %s", exc)
-            return []
-
-    @staticmethod
     def _num_summary(rec: OQCRecord) -> str:
-        """儲存完成訊息中的數量／箱數摘要(未填則不顯示)。
+        """儲存完成訊息中的數量／箱數／併箱摘要(未填則不顯示)。
 
         數量以 K / KK 呈現(例：2000 → 2K)，箱數維持完整數字。
         """
@@ -468,6 +615,8 @@ class EntryPage(QWidget):
             parts.append(f"數量：{helpers.format_qty(rec.quantity)}")
         if rec.box_count:
             parts.append(f"箱數：{rec.box_count:,}")
+        if rec.merged_box:
+            parts.append(f"併箱：{rec.merged_box}")
         return ("\n" + "　".join(parts)) if parts else ""
 
     def _on_qty_changed(self, text: str):

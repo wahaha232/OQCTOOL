@@ -1,0 +1,93 @@
+# -*- mode: python ; coding: utf-8 -*-
+"""OQC 可攜版 PyInstaller spec — 由 tools/make_portable.py --build 呼叫。
+
+瘦身(2026/11)：
+原本直接用全域 Python 打包，其他專案裝的 numpy / lxml 也被 openpyxl 的
+「選用 import」一起帶進來；PySide6 外掛又連帶拉進 QtQuick/Qml(虛擬鍵盤)、
+QtPdf(PDF 圖片外掛)、QtNetwork(TLS 外掛) 與 20MB 的軟體 OpenGL。
+本程式只用 QtCore / QtGui / QtWidgets + openpyxl，因此：
+  1. 打包改用專案內乾淨的 .venv(make_portable.py 會自動選用)。
+  2. 在此排除用不到的模組、Qt DLL、外掛與翻譯檔。
+
+⚠ Pillow 不可排除：openpyxl 需要 Pillow 才能在存檔時保留 Excel 內的圖片
+  (實際使用的 OQC Excel 內含圖片)。只排除用不到的 AVIF 外掛。
+"""
+import os
+
+ROOT = os.path.abspath(os.path.join(SPECPATH, ".."))
+
+EXCLUDE_MODULES = [
+    "numpy", "lxml", "tkinter",
+    "PIL._avif", "PIL.AvifImagePlugin", "PIL.ImageTk",
+    "PySide6.QtNetwork", "PySide6.QtQml", "PySide6.QtQuick",
+    "PySide6.QtPdf", "PySide6.QtSvg", "PySide6.QtOpenGL",
+]
+
+# 以 PySide6\ 之後的相對路徑(小寫)前綴比對；命中即不打包。
+EXCLUDE_QT_PREFIXES = (
+    "opengl32sw.dll",
+    "qt6quick", "qt6qml", "qt6pdf", "qt6network", "qt6opengl",
+    "qt6svg", "qt6virtualkeyboard",
+    "plugins\\platforminputcontexts\\",    # 虛擬鍵盤 → 拉進 Quick/Qml
+    "plugins\\tls\\",                      # TLS → 拉進 Network
+    "plugins\\networkinformation\\",
+    "plugins\\generic\\",                  # 觸控輸入
+    "plugins\\iconengines\\",              # SVG 圖示
+    "plugins\\platforms\\qdirect2d", "plugins\\platforms\\qminimal",
+    "plugins\\platforms\\qoffscreen",
+    "plugins\\imageformats\\qpdf", "plugins\\imageformats\\qsvg",
+    "plugins\\imageformats\\qtiff", "plugins\\imageformats\\qwebp",
+    "plugins\\imageformats\\qtga", "plugins\\imageformats\\qicns",
+    "plugins\\imageformats\\qwbmp",
+)
+KEEP_TRANSLATIONS = ("qtbase_zh_tw.qm", "qt_zh_tw.qm")
+
+
+def _keep(entry) -> bool:
+    name = entry[0].replace("/", "\\").lower()
+    if not name.startswith("pyside6\\"):
+        return True
+    rel = name[len("pyside6\\"):]
+    if rel.startswith("translations\\"):
+        return rel[len("translations\\"):] in KEEP_TRANSLATIONS
+    return not rel.startswith(EXCLUDE_QT_PREFIXES)
+
+
+a = Analysis(
+    [os.path.join(ROOT, "main.py")],
+    pathex=[ROOT],
+    binaries=[],
+    datas=[],
+    hiddenimports=[],
+    hookspath=[],
+    hooksconfig={},
+    runtime_hooks=[],
+    excludes=EXCLUDE_MODULES,
+    noarchive=False,
+    optimize=0,
+)
+a.binaries = [e for e in a.binaries if _keep(e)]
+a.datas = [e for e in a.datas if _keep(e)]
+
+pyz = PYZ(a.pure)
+
+exe = EXE(
+    pyz,
+    a.scripts,
+    a.binaries,
+    a.datas,
+    [],
+    name="OQC紀錄表登打小幫手",
+    debug=False,
+    bootloader_ignore_signals=False,
+    strip=False,
+    upx=False,
+    upx_exclude=[],
+    runtime_tmpdir=None,
+    console=False,
+    disable_windowed_traceback=False,
+    argv_emulation=False,
+    target_arch=None,
+    codesign_identity=None,
+    entitlements_file=None,
+)

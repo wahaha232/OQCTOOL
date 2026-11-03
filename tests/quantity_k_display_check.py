@@ -51,7 +51,8 @@ def make_sample(path: str, rows):
 def check_format_rules() -> list[str]:
     """format_qty 的 K / KK 規則（**不做四捨五入**，尾數完整保留）。"""
     cases = {
-        0: "0", 9: "9", 250: "250", 999: "999",
+        0: "0", 9: "0.009K", 250: "0.25K", 999: "0.999K",
+        600: "0.6K", 450: "0.45K", 50: "0.05K", 5: "0.005K", 1: "0.001K",
         1000: "1K", 1200: "1.2K", 2000: "2K", 4500: "4.5K",
         1500: "1.5K", 1250: "1.25K",
         # 修正重點：尾數不得被四捨五入(1788 以前會變成 1.79K)
@@ -74,7 +75,7 @@ def check_format_rules() -> list[str]:
         bad.append("字串千分位未容錯")
     # 縮寫後的小數位必須能完整還原回原始整數(證明沒有被四捨五入截掉)
     for raw in (1777, 1788, 1234, 1001, 1_234_567, 1_000_001, 99_999_999,
-                3_006_750):
+                3_006_750, 600, 450, 999, 9, 1, 444):
         text = helpers.format_qty(raw)
         if text.endswith("KK"):
             back = int(round(float(text[:-2]) * 1_000_000))
@@ -173,7 +174,7 @@ def _rest(ctx, xlsx, failures: int) -> int:
     row_texts = {home.table.item(i, 3).text(): home.table.item(i, 6).text()
                  for i in range(home.table.rowCount())}
     want_rows = {"SCO-001": "2K", "SCO-002": "4.5K",
-                 "SCO-003": "3KK", "SCO-004": "250"}
+                 "SCO-003": "3KK", "SCO-004": "0.25K"}
     if row_texts == want_rows:
         print("  [OK ] 首頁列表數量欄 K/KK", row_texts)
     else:

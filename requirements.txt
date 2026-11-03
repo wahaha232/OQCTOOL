@@ -1,6 +1,9 @@
 # 執行時期
-PySide6>=6.6
+# 只用 QtCore/QtGui/QtWidgets → Essentials 即可(不含 Addons，打包較小)
+PySide6-Essentials>=6.6
 openpyxl>=3.1
+# openpyxl 存檔時需 Pillow 才能保留 Excel 內的圖片(OQC Excel 含圖片，不可移除)
+pillow>=10
 
 # 打包時期 (Phase 10)
 pyinstaller>=6.0

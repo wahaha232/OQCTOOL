@@ -160,7 +160,7 @@ def main():
     entry.box_edit.setValue(6)
     rec = entry._collect_record()
     assert rec.quantity == 300 and rec.box_count == 6, (rec.quantity, rec.box_count)
-    assert entry._num_summary(rec).endswith("數量：300　箱數：6")
+    assert entry._num_summary(rec).endswith("數量：0.3K　箱數：6")
     # 數量大於 1000 時摘要以 K 呈現，但欄位值仍為完整整數
     entry.quantity_edit.setValue(4500)
     rec = entry._collect_record()

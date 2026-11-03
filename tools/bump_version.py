@@ -36,6 +36,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import re
 import sys
@@ -128,7 +129,9 @@ def do_bump(part: str, notes: list[str]) -> int:
     if not notes:
         notes = [f"{old} → {new}"]
     entry_lines = [f'    ("{new}", "{today}", [']
-    entry_lines += [f'        "{n}",' for n in notes]
+    # 修正(2026/10)：note 內含引號(或反斜線)時，先前會寫出壞掉的 version.py；
+    # 改用 json.dumps 產生合法的字串實字(ensure_ascii=False 保留中文)。
+    entry_lines += [f'        {json.dumps(n, ensure_ascii=False)},' for n in notes]
     entry_lines.append("    ]),")
     entry = "\n".join(entry_lines) + "\n"
 
