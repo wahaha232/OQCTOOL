@@ -103,6 +103,51 @@ def test_empty_rules_no_hit(tmp_path):
     assert kws.check_record(_record(), sm) == []
 
 
+# ---------------------------------------------------------------- check_value
+def test_check_value_hits_only_requested_scope(tmp_path):
+    sm = _sm(tmp_path)
+    kws.save_rules(sm, [
+        _rule("客戶名稱", "測試客戶A", "exact_ci", reason="客戶提醒"),
+        _rule("公司", "測試客戶A", "exact_ci", reason="公司提醒"),
+    ])
+    hits = kws.check_value("客戶名稱", "測試客戶A", sm)
+    assert len(hits) == 1
+    assert hits[0].scope == "客戶名稱"
+    assert hits[0].reason == "客戶提醒"
+
+
+def test_check_value_no_hit(tmp_path):
+    sm = _sm(tmp_path)
+    kws.save_rules(sm, [_rule("客戶名稱", "測試客戶A", "exact_ci")])
+    assert kws.check_value("客戶名稱", "測試客戶B", sm) == []
+
+
+def test_check_value_disabled_rule_skipped(tmp_path):
+    sm = _sm(tmp_path)
+    kws.save_rules(sm, [_rule("客戶名稱", "測試客戶A", "exact_ci",
+                              enabled=False)])
+    assert kws.check_value("客戶名稱", "測試客戶A", sm) == []
+
+
+def test_check_value_feature_disabled(tmp_path):
+    sm = _sm(tmp_path)
+    kws.save_rules(sm, [_rule("客戶名稱", "測試客戶A", "exact_ci")])
+    kws.set_enabled(sm, False)
+    assert kws.check_value("客戶名稱", "測試客戶A", sm) == []
+
+
+def test_check_value_invalid_scope(tmp_path):
+    sm = _sm(tmp_path)
+    kws.save_rules(sm, [_rule("客戶名稱", "測試客戶A", "exact_ci")])
+    assert kws.check_value("不存在的範圍", "測試客戶A", sm) == []
+
+
+def test_new_customer_rule_defaults_to_exact_ci():
+    rule = kws.new_rule(keyword="測試客戶A")
+    assert rule["scope"] == "客戶名稱"
+    assert rule["match"] == "exact_ci"
+
+
 # ---------------------------------------------------------------- sanitize
 def test_sanitize_skips_blank_and_non_dict():
     out = kws.sanitize_rules([
@@ -176,6 +221,26 @@ def test_save_failure_is_reported(tmp_path, monkeypatch):
     assert kws.save_rules(sm, [_rule("客戶名稱", "Cal", "contains")]) is False
 
 
+def test_old_rule_with_blank_reason_still_loads(tmp_path):
+    """向後相容：既有 settings.json 的規則 reason 空白仍可讀取，不被刪除。"""
+    cfg = tmp_path / "config" / "settings.json"
+    cfg.parent.mkdir(parents=True, exist_ok=True)
+    cfg.write_text(
+        '{"keyword_warnings": [{"id": "old", "enabled": true, '
+        '"scope": "客戶名稱", "keyword": "測試客戶A", '
+        '"match": "exact_ci", "reason": ""}]}',
+        encoding="utf-8")
+    sm = SettingsManager(str(cfg))
+    rules = kws.load_rules(sm)
+    assert len(rules) == 1
+    assert rules[0]["keyword"] == "測試客戶A"
+    assert rules[0]["reason"] == ""
+    # 空 reason 的舊規則仍可正常比對
+    hits = kws.check_value("客戶名稱", "測試客戶A", sm)
+    assert len(hits) == 1
+    assert hits[0].reason == ""
+
+
 def test_no_cross_corruption_of_other_keys(tmp_path):
     cfg = str(tmp_path / "config" / "settings.json")
     sm = SettingsManager(cfg)
@@ -188,10 +253,54 @@ def test_no_cross_corruption_of_other_keys(tmp_path):
     assert kws.is_enabled(sm2) is False
 
 
-# ------------------------------------------------- report-type auto rule
-def test_report_type_reason():
-    assert kws.report_type_reason("紙本") == "請確認報告類型為紙本"
-    assert kws.report_type_reason("電子") == "請確認報告類型為電子"
+# ------------------------------------------------- legacy report-type rules
+def _legacy_rule(keyword: str) -> dict:
+    return {"id": "legacy-" + keyword, "enabled": True,
+            "scope": "報告類型", "keyword": keyword, "match": "exact",
+            "reason": kws.LEGACY_REPORT_TYPE_REASONS[keyword]}
+
+
+def test_find_legacy_report_rules_only_exact_auto_rules(tmp_path):
+    sm = _sm(tmp_path)
+    kws.save_rules(sm, [
+        _legacy_rule("紙本"),
+        _legacy_rule("電子"),
+        # 同關鍵字但 reason 不同 → 不是舊自動規則，不可被偵測到
+        _rule("報告類型", "紙本", "contains_ci", reason="我自己寫的原因"),
+        _rule("客戶名稱", "測試客戶A", "exact_ci"),
+    ])
+    found = kws.find_legacy_report_rules(sm)
+    assert sorted(r["keyword"] for r in found) == ["紙本", "電子"]
+
+
+def test_manual_report_rule_with_different_reason_not_legacy(tmp_path):
+    sm = _sm(tmp_path)
+    kws.save_rules(sm, [_rule("報告類型", "電子", "exact", reason="手動建立")])
+    assert kws.find_legacy_report_rules(sm) == []
+
+
+def test_remove_legacy_report_rules_keeps_manual_rules(tmp_path):
+    cfg = str(tmp_path / "config" / "settings.json")
+    sm = SettingsManager(cfg)
+    kws.save_rules(sm, [
+        _legacy_rule("紙本"),
+        _legacy_rule("紙本＋電子"),
+        _rule("報告類型", "電子", "contains_ci", reason="手動建立"),
+        _rule("客戶名稱", "測試客戶A", "exact_ci"),
+    ])
+    assert kws.remove_legacy_report_rules(sm) is True
+    remaining = kws.load_rules(SettingsManager(cfg))
+    assert sorted(r["keyword"] for r in remaining) == ["測試客戶A", "電子"]
+    # 移除規則不等於已詢問；旗標由 mark_legacy_report_checked 負責
+    assert kws.legacy_report_check_done(sm) is False
+
+
+def test_legacy_report_check_flag(tmp_path):
+    cfg = str(tmp_path / "config" / "settings.json")
+    sm = SettingsManager(cfg)
+    assert kws.legacy_report_check_done(sm) is False
+    assert kws.mark_legacy_report_checked(sm) is True
+    assert kws.legacy_report_check_done(SettingsManager(cfg)) is True
 
 
 def test_rule_exists(tmp_path):

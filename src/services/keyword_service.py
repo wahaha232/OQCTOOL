@@ -34,6 +34,7 @@ KeywordService
 from __future__ import annotations
 
 import uuid
+from types import SimpleNamespace
 
 # settings.json 的鍵（沿用既有機制，向後相容：舊檔缺鍵 → 用預設）
 SETTINGS_KEY_ENABLED = "keyword_warning_enabled"
@@ -51,14 +52,23 @@ SCOPE_ATTRS: dict[str, str] = {
 }
 SCOPES: list[str] = list(SCOPE_ATTRS.keys())
 
-# 報告類型範圍的固定名稱（供自動規則與 UI 共用）
-REPORT_TYPE_SCOPE = "報告類型"
-
 # 報告類型專屬的合法值（供 UI 下拉使用；比對仍走一般文字）
 REPORT_TYPE_VALUES = ["紙本", "電子", "紙本＋電子"]
 
+# v1.7.2 會在勾選報告類型時自動建立規則；這些舊規則的辨識條件。
+# 保留為偵測用常數（不提供自動建立功能），供啟動時一次性詢問是否刪除。
+SETTINGS_KEY_LEGACY_CHECKED = "keyword_legacy_report_rules_checked"
+LEGACY_REPORT_TYPE_SCOPE = "報告類型"
+LEGACY_REPORT_TYPE_REASONS: dict[str, str] = {
+    "紙本": "請確認報告類型為紙本",
+    "電子": "請確認報告類型為電子",
+    "紙本＋電子": "請確認報告類型為紙本＋電子",
+}
+
 DEFAULT_SCOPE = "客戶名稱"
 DEFAULT_MATCH = "exact"
+# 新增「客戶名稱」規則的預設比對：短名稱用包含比對容易誤判，改為完全符合。
+DEFAULT_CUSTOMER_MATCH = "exact_ci"
 MATCH_MODES = ["exact", "exact_ci", "contains", "contains_ci"]
 
 # 比對方式的中文標示（UI 用；集中在此避免各處硬寫）
@@ -106,16 +116,27 @@ def _as_bool(value, default: bool = True) -> bool:
         return default
 
 
+def default_match_for(scope: str) -> str:
+    """新規則的預設比對方式（客戶名稱＝完全符合不分大小寫，其餘沿用 exact）。"""
+    return DEFAULT_CUSTOMER_MATCH if scope == DEFAULT_SCOPE else DEFAULT_MATCH
+
+
 def new_rule(scope: str = DEFAULT_SCOPE, keyword: str = "",
-             match: str = DEFAULT_MATCH, reason: str = "",
+             match: str | None = None, reason: str = "",
              enabled: bool = True) -> dict:
     """建立一筆新規則（含產生的 id）。"""
+    if scope not in SCOPE_ATTRS:
+        scope = DEFAULT_SCOPE
+    if match is None:
+        match = default_match_for(scope)
+    if match not in MATCH_MODES:
+        match = DEFAULT_MATCH
     return {
         "id": uuid.uuid4().hex[:8],
         "enabled": bool(enabled),
-        "scope": scope if scope in SCOPE_ATTRS else DEFAULT_SCOPE,
+        "scope": scope,
         "keyword": str(keyword or ""),
-        "match": match if match in MATCH_MODES else DEFAULT_MATCH,
+        "match": match,
         "reason": str(reason or ""),
     }
 
@@ -194,9 +215,44 @@ def save_rules(settings, rules) -> bool:
     return _safe_save(settings)
 
 
-def report_type_reason(report_type: str) -> str:
-    """「報告類型」自動規則的預設警告原因。"""
-    return f"請確認報告類型為{report_type}"
+def _is_legacy_report_rule(rule: dict) -> bool:
+    """是否為 v1.7.2 自動建立的報告類型規則（三個條件須完全符合）。"""
+    keyword = str(rule.get("keyword", "") or "")
+    if rule.get("scope") != LEGACY_REPORT_TYPE_SCOPE:
+        return False
+    if keyword not in LEGACY_REPORT_TYPE_REASONS:
+        return False
+    return str(rule.get("reason", "") or "").strip() == \
+        LEGACY_REPORT_TYPE_REASONS[keyword]
+
+
+def find_legacy_report_rules(settings) -> list[dict]:
+    """找出舊版自動建立的報告類型規則（不修改設定檔）。"""
+    return [r for r in load_rules(settings) if _is_legacy_report_rule(r)]
+
+
+def remove_legacy_report_rules(settings) -> bool:
+    """移除舊版自動建立的報告類型規則；其他規則一律保留。
+
+    回傳是否成功寫入設定檔。
+    """
+    remaining = [r for r in load_rules(settings)
+                 if not _is_legacy_report_rule(r)]
+    return save_rules(settings, remaining)
+
+
+def legacy_report_check_done(settings) -> bool:
+    """是否已詢問過舊版報告類型規則（避免每次啟動重複詢問）。"""
+    try:
+        return _as_bool(settings.get(SETTINGS_KEY_LEGACY_CHECKED, False), False)
+    except Exception:                                # pragma: no cover - 防禦性
+        return False
+
+
+def mark_legacy_report_checked(settings) -> bool:
+    """記錄已詢問過舊版報告類型規則；回傳是否寫入成功。"""
+    settings.set(SETTINGS_KEY_LEGACY_CHECKED, True)
+    return _safe_save(settings)
 
 
 def rule_exists(settings, scope: str, keyword: str) -> bool:
@@ -276,6 +332,29 @@ def check_record(record, settings) -> list[KeywordHit]:
     hits: list[KeywordHit] = []
     for rule in load_rules(settings):
         hit = match_rule(rule, record)
+        if hit is not None:
+            hits.append(hit)
+    return hits
+
+
+def check_value(scope: str, value, settings) -> list[KeywordHit]:
+    """只比對指定範圍的單一欄位值（供登打頁「輸入完成即提醒」使用）。
+
+    與 check_record 共用 match_rule／_match_one，不另寫一套比對邏輯：
+    僅建立一個帶有對應屬性的輕量物件，讓規則照原本方式比對。
+    功能停用、範圍無效或未命中 → 回空清單。
+    """
+    if not is_enabled(settings):
+        return []
+    attr = SCOPE_ATTRS.get(scope)
+    if not attr:
+        return []
+    proxy = SimpleNamespace(**{attr: value})
+    hits: list[KeywordHit] = []
+    for rule in load_rules(settings):
+        if rule.get("scope") != scope:
+            continue
+        hit = match_rule(rule, proxy)
         if hit is not None:
             hits.append(hit)
     return hits

@@ -62,10 +62,13 @@ class _RuleEditDialog(QDialog):
         form.addRow("比對方式", self.match_combo)
 
         self.reason_edit = QLineEdit(str(rule.get("reason", "") or ""))
-        self.reason_edit.setPlaceholderText("例：請先提供檢驗報告")
+        self.reason_edit.setPlaceholderText("必填，例：請先提供檢驗報告")
         form.addRow("警告原因", self.reason_edit)
 
-        hint = QLabel("提示：報告類型建議用「完全符合」，避免「紙本」誤命中「紙本＋電子」。")
+        hint = QLabel(
+            "提示：客戶名稱預設「完全符合（不分大小寫）」；"
+            "報告類型建議用「完全符合」，避免「紙本」誤命中「紙本＋電子」。\n"
+            "警告原因為必填欄位。")
         hint.setObjectName("Hint")
         hint.setWordWrap(True)
         form.addRow("", hint)
@@ -91,6 +94,10 @@ class _RuleEditDialog(QDialog):
         if not self.keyword_combo.currentText().strip():
             QMessageBox.warning(self, "無法儲存", "關鍵字不可空白。")
             return
+        if not self.reason_edit.text().strip():
+            QMessageBox.warning(self, "無法儲存", "警告原因不可空白。")
+            self.reason_edit.setFocus()
+            return
         self.accept()
 
     def rule(self) -> dict:
@@ -103,6 +110,50 @@ class _RuleEditDialog(QDialog):
             "match": self.match_combo.currentData(),
             "reason": self.reason_edit.text().strip(),
         })
+
+
+def _ask_remove_legacy_rules(parent, count: int) -> bool:
+    """詢問是否刪除舊版自動建立的報告類型規則（刪除／保留）。"""
+    box = QMessageBox(parent)
+    box.setIcon(QMessageBox.Question)
+    box.setWindowTitle("舊版報告類型提醒")
+    box.setText(f"發現舊版自動建立的報告類型提醒 {count} 條，是否刪除？")
+    box.setInformativeText(
+        "這些是 v1.7.2 勾選紙本／電子時自動加入的規則。\n"
+        "刪除不影響你手動建立的規則；選「保留」則維持現狀。")
+    delete_btn = box.addButton("刪除", QMessageBox.AcceptRole)
+    keep_btn = box.addButton("保留", QMessageBox.RejectRole)
+    box.setDefaultButton(keep_btn)
+    box.exec()
+    return box.clickedButton() is delete_btn
+
+
+def check_legacy_report_rules(parent, settings) -> bool:
+    """啟動時一次性檢查 v1.7.2 自動建立的報告類型規則。
+
+    只詢問一次並在 settings.json 記錄旗標；回傳是否有實際刪除規則。
+    寫入失敗會顯示訊息並保留旗標未設定，下次啟動可再試，不讓程式崩潰。
+    """
+    if kws.legacy_report_check_done(settings):
+        return False
+    legacy = kws.find_legacy_report_rules(settings)
+    if not legacy:
+        return False
+
+    removed = False
+    if _ask_remove_legacy_rules(parent, len(legacy)):
+        if not kws.remove_legacy_report_rules(settings):
+            QMessageBox.warning(
+                parent, "儲存失敗",
+                "無法寫入設定檔（settings.json）；本次未刪除舊規則。\n"
+                "請確認檔案未被鎖定或磁碟可寫入後再試。")
+            return False
+        removed = True
+    if not kws.mark_legacy_report_checked(settings):
+        QMessageBox.warning(
+            parent, "儲存失敗",
+            "無法寫入設定檔（settings.json）；下次啟動會再次詢問舊版規則。")
+    return removed
 
 
 class KeywordManagerDialog(QDialog):
@@ -121,8 +172,9 @@ class KeywordManagerDialog(QDialog):
         root = QVBoxLayout(self)
 
         note = QLabel(
-            "新增／編輯規則後按「儲存」才會寫回設定。儲存後，於快速登打、"
-            "編輯紀錄、刪除紀錄時會依規則比對並跳出警告。")
+            "新增／編輯規則後按「儲存」才會寫回設定。儲存後，於快速登打"
+            "（客戶名稱輸入完成即時提醒）、新增與編輯紀錄存檔時會依規則比對。"
+            "刪除紀錄不再檢查關鍵字。")
         note.setObjectName("Hint")
         note.setWordWrap(True)
         root.addWidget(note)
@@ -242,8 +294,8 @@ def prompt_new_rule(parent, settings, scope: str, keyword: str,
                     match: str | None = None, reason: str = "") -> bool:
     """開啟**預填**的「編輯關鍵字規則」對話框；按「確定」才加入清單。
 
-    用途：快速登打輸入客戶名稱／勾選報告類型時，讓使用者確認內容與警告原因後
-    再寫入清單（而非靜默自動加入）。
+    用途：快速登打按「加入提醒」時，讓使用者確認內容與警告原因後再寫入清單
+    （只有使用者主動點擊才會開啟，不會自動跳出）。
     回傳 True=已加入並寫入成功；False=取消、無效、已存在或寫入失敗。
     - 清單已有「同範圍＋同關鍵字」→ 直接回 False（避免重複跳窗打擾）。
     - keyword 空白 → 不動作。
@@ -254,7 +306,8 @@ def prompt_new_rule(parent, settings, scope: str, keyword: str,
     if kws.rule_exists(settings, scope, kw):
         return False
     rule = kws.new_rule(scope=scope, keyword=kw,
-                        match=match or kws.DEFAULT_MATCH, reason=reason)
+                        match=match or kws.default_match_for(scope),
+                        reason=reason)
     dlg = _RuleEditDialog(rule, parent)
     if dlg.exec() != QDialog.Accepted:
         return False

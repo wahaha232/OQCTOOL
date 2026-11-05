@@ -9,10 +9,10 @@ from datetime import datetime
 
 from PySide6.QtCore import QDate, QTimer, QStringListModel, Qt
 from PySide6.QtGui import QKeySequence, QShortcut
-from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QCompleter,
-                               QFrame, QGridLayout, QHBoxLayout, QLabel,
-                               QLineEdit, QMessageBox, QPushButton, QRadioButton,
-                               QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QApplication, QButtonGroup, QCheckBox, QComboBox,
+                               QCompleter, QFrame, QGridLayout, QHBoxLayout,
+                               QLabel, QLineEdit, QMessageBox, QPushButton,
+                               QRadioButton, QVBoxLayout, QWidget)
 
 from src.models.oqc_record import OQCRecord
 from src.services import company_detector as cd
@@ -22,7 +22,8 @@ from src.services.excel_service import (ExcelLockedError,
                                         ExcelSourceChangedError)
 from src.ui.app_context import AppContext
 from src.ui.keyword_manager_dialog import prompt_new_rule
-from src.ui.keyword_warning import confirm_keyword_warnings
+from src.ui.keyword_warning import (confirm_keyword_warnings,
+                                    show_keyword_reminder)
 from src.ui.widgets import NumberBox, SafeDateEdit
 from src.utils import helpers
 from src.utils.logger import get_logger
@@ -35,10 +36,14 @@ class EntryPage(QWidget):
         super().__init__(parent)
         self.context = context
         self._company_detected = None
-        # 加入關鍵字規則時，暫時抑制提示視窗(避免清空/重建欄位時誤跳)。
-        self._suspend_rule_prompt = False
-        # N-4：已按「取消」不再詢問的客戶(小寫)；避免同一客戶每筆登打都彈窗。
-        self._declined_rule_customers = set()
+        # 客戶名稱即時提醒：同一個名稱在同一筆登打只提醒一次。
+        # 若使用者正用滑鼠按「儲存紀錄」，不跳即時提醒，改由存檔檢查負責。
+        self._reminder_timer = QTimer(self)
+        self._reminder_timer.setSingleShot(True)
+        self._reminder_timer.timeout.connect(self._show_customer_reminder)
+        self._pending_reminder_hits = []
+        self._last_committed_customer = None
+        self._reminded_customer = None
         # 跨日偵測：命名與 HomePage/MainWindow 一致(_today_marker)，
         # 避免同一個概念在不同頁面用不同名字造成誤解。
         # 型別維持 QDate，因為此頁日期欄位是 SafeDateEdit(QDateEdit)。
@@ -139,8 +144,17 @@ class EntryPage(QWidget):
         le = self.customer_combo.lineEdit()
         le.setPlaceholderText("輸入或搜尋客戶 (可直接貼上)")
         le.setCompleter(self._cust_completer)
-        grid.addWidget(self.customer_combo, 1, 1)
-        # 客戶名稱輸入完成(離開欄位/按 Enter) → 詢問是否加入關鍵字警告清單。
+        # 客戶名稱 + 手動「加入提醒」：只有使用者主動點擊才會開啟規則視窗。
+        cust_row = QHBoxLayout()
+        cust_row.addWidget(self.customer_combo, 1)
+        self.add_reminder_btn = QPushButton("加入提醒")
+        self.add_reminder_btn.setToolTip(
+            "把目前輸入的客戶名稱加入關鍵字警告清單"
+            "（範圍＝客戶名稱、完全符合（不分大小寫））。")
+        self.add_reminder_btn.clicked.connect(self._on_add_reminder_clicked)
+        cust_row.addWidget(self.add_reminder_btn)
+        grid.addLayout(cust_row, 1, 1)
+        # 客戶名稱輸入完成(離開欄位/按 Enter) → 只用來比對並提醒，不跳新增規則視窗。
         le.editingFinished.connect(self._on_customer_committed)
 
         # 出通單號
@@ -196,11 +210,7 @@ class EntryPage(QWidget):
         rep.addWidget(self.chk_electronic)
         rep.addStretch(1)
         grid.addLayout(rep, 6, 1)
-        # 勾選報告類型 → 自動把該報告類型加入關鍵字警告清單(若尚無對應規則)。
-        self.chk_paper.toggled.connect(
-            lambda checked: self._on_report_type_toggled("紙本", checked))
-        self.chk_electronic.toggled.connect(
-            lambda checked: self._on_report_type_toggled("電子", checked))
+        # 報告類型不自動建立關鍵字規則；勾選只影響本筆紀錄內容。
 
         # 數量 / 箱數(非必填；儲存後會同步到首頁的區間統計)
         # 使用 NumberBox：可打字輸入、上下按鈕可長按連發，
@@ -249,14 +259,14 @@ class EntryPage(QWidget):
 
         root.addStretch(1)
         btn_row = QHBoxLayout()
-        save_btn = QPushButton("儲存紀錄")
-        save_btn.setObjectName("Primary")
-        save_btn.clicked.connect(self.save_record)
+        self.save_btn = QPushButton("儲存紀錄")
+        self.save_btn.setObjectName("Primary")
+        self.save_btn.clicked.connect(self.save_record)
         clear_btn = QPushButton("清空")
         clear_btn.clicked.connect(self.clear_form)
         btn_row.addStretch(1)
         btn_row.addWidget(clear_btn)
-        btn_row.addWidget(save_btn)
+        btn_row.addWidget(self.save_btn)
         root.addLayout(btn_row)
     def _field_label(self, grid, row, text):
         lbl = QLabel(text)
@@ -339,8 +349,11 @@ class EntryPage(QWidget):
         self.company_status.setText(status_text)
 
     def clear_form(self):
-        # 清空欄位時抑制「加入關鍵字規則」提示(避免 setCurrentText 觸發)。
-        self._suspend_rule_prompt = True
+        # 清空表單＝結束這一筆登打：取消待顯示提醒並重置提醒狀態。
+        self._reminder_timer.stop()
+        self._pending_reminder_hits = []
+        self._last_committed_customer = None
+        self._reminded_customer = None
         today = QDate.currentDate()
         self._today_marker = today
         self.date_edit.setDate(today)
@@ -362,18 +375,16 @@ class EntryPage(QWidget):
         self._company_detected = cd.CompanyDetectionResult(None, None, "empty")
         self._set_company_state("", "請先輸入出通單號。", warn=False)
         self._sync_created_at_label()
-        self._suspend_rule_prompt = False
 
     def _prompt_rule(self, scope: str, keyword: str, match: str,
                      reason: str = "") -> bool:
         """開啟預填的規則編輯對話框；由使用者確認後才加入關鍵字警告清單。
 
+        - 只由使用者主動點擊「加入提醒」呼叫，不會自動跳出。
         - 已存在同範圍＋同關鍵字 → prompt_new_rule 直接略過(不跳窗打擾)。
         - 寫入失敗由 prompt_new_rule 顯示訊息；此處只記 log。
         回傳是否「成功加入」。
         """
-        if self._suspend_rule_prompt:
-            return False
         try:
             added = prompt_new_rule(self, self.context.settings, scope, keyword,
                                     match=match, reason=reason)
@@ -395,17 +406,6 @@ class EntryPage(QWidget):
             self.radio_boat.setChecked(False)
             self._transport_group.setExclusive(True)
 
-    def _on_report_type_toggled(self, report_type: str, checked: bool):
-        """勾選「紙本／電子」→ 跳出預填的規則對話框(範圍=報告類型、完全符合)。"""
-        if not checked:
-            return
-        self._prompt_rule(kws.REPORT_TYPE_SCOPE, report_type, "exact",
-                          kws.report_type_reason(report_type))
-        # 雙選時另建「紙本＋電子」規則，否則雙選紀錄(完全符合)不會觸發警告。
-        if self.chk_paper.isChecked() and self.chk_electronic.isChecked():
-            self._prompt_rule(kws.REPORT_TYPE_SCOPE, "紙本＋電子", "exact",
-                              kws.report_type_reason("紙本＋電子"))
-
     def _refresh_other_pages(self):
         """寫入成功後，請主視窗重繪其他頁面(首頁/紀錄管理/統計)。
 
@@ -421,24 +421,100 @@ class EntryPage(QWidget):
             except Exception as exc:                # pragma: no cover - 防禦性
                 log.warning("刷新其他頁面失敗: %s", exc)
 
-    def _on_customer_committed(self):
-        """客戶名稱輸入完成 → 詢問是否加入關鍵字規則(範圍=客戶名稱)。
+    def _on_add_reminder_clicked(self):
+        """使用者主動點「加入提醒」→ 以目前客戶名稱預填新增規則視窗。"""
+        name = self.customer_combo.currentText().strip()
+        if not name:
+            QMessageBox.information(self, "尚未輸入", "請先輸入客戶名稱。")
+            return
+        if kws.rule_exists(self.context.settings, kws.DEFAULT_SCOPE, name):
+            # 已在清單：把命中的警告原因一併列出，避免使用者因為沒看到
+            # 即時提醒而漏掉規則內容。總開關關閉時 check_value 會回空清單。
+            hits = kws.check_value(kws.DEFAULT_SCOPE, name,
+                                   self.context.settings)
+            reasons = [h.reason for h in hits if h.reason]
+            text = "此客戶已在提醒清單中。"
+            if reasons:
+                text += "\n警告原因：" + "；".join(reasons)
+            QMessageBox.information(self, "已在清單中", text)
+            # 顯示過就視為這筆已提醒，存檔時不再重複擋客戶規則。
+            key = name.casefold()
+            self._reminder_timer.stop()
+            self._pending_reminder_hits = []
+            self._last_committed_customer = key
+            self._reminded_customer = key
+            return
+        added = self._prompt_rule(kws.DEFAULT_SCOPE, name,
+                                  kws.DEFAULT_CUSTOMER_MATCH, "")
+        if added:
+            # 剛加入的規則視為已提醒過，同一筆存檔不再跳「繼續／取消」。
+            key = name.casefold()
+            self._reminder_timer.stop()
+            self._pending_reminder_hits = []
+            self._last_committed_customer = key
+            self._reminded_customer = key
 
-        N-4(2026/10)：使用者按「取消」後記住該客戶，本次執行不再詢問，
-        避免同一客戶每筆登打都彈窗打斷動線。
+    def _button_click_in_progress(self) -> bool:
+        """使用者是否正在用滑鼠按可能被即時提醒打斷的按鈕。
+
+        為什麼需要：點擊按鈕時，客戶欄會先失去焦點並觸發 editingFinished；
+        若此時馬上跳出即時提醒，會吃掉這次點擊(按鈕的 clicked 不會執行)。
+        因此下列按鈕已被按下(isDown)或滑鼠左鍵正壓在按鈕上時，不跳即時提醒：
+          - 「儲存紀錄」：改由 save_record() 的存檔檢查接手客戶規則。
+          - 「加入提醒」：讓 _on_add_reminder_clicked() 正常顯示提示或開規則視窗。
         """
-        if self._suspend_rule_prompt:
+        buttons = (self.save_btn, self.add_reminder_btn)
+        if any(btn.isDown() for btn in buttons):
+            return True
+        if not (QApplication.mouseButtons() & Qt.LeftButton):
+            return False
+        return any(btn.underMouse() for btn in buttons)
+
+    def _on_customer_committed(self):
+        """客戶名稱輸入完成 → 只比對「客戶名稱」規則，命中才提醒。
+
+        - 不跳「新增規則」視窗，也不阻擋登打。
+        - 同一客戶名稱連續觸發(Enter＋離開焦點、完成選擇補全)只提醒一次；
+          換成另一個名稱或 clear_form() 後重置。
+        - 若失去焦點的原因是按「儲存紀錄」或「加入提醒」，不跳即時提醒
+          (也不標記已提醒)，讓該次點擊正常執行。
+        """
+        name = self.customer_combo.currentText().strip()
+        key = name.casefold()
+        if key != self._last_committed_customer:
+            # 名稱已改變 → 取消前一個待顯示提醒，並重置「已提醒」狀態。
+            self._reminder_timer.stop()
+            self._pending_reminder_hits = []
+            self._reminded_customer = None
+            self._last_committed_customer = key
+        if not key or key == self._reminded_customer:
+            return
+        if self._button_click_in_progress():
+            # 滑鼠正在按儲存／加入提醒：取消待顯示提醒，
+            # _reminded_customer 保持未設定。
+            self._reminder_timer.stop()
+            self._pending_reminder_hits = []
+            return
+        hits = kws.check_value(kws.DEFAULT_SCOPE, name, self.context.settings)
+        if not hits:
+            return
+        self._pending_reminder_hits = hits
+        self._reminder_timer.start(0)
+
+    def _show_customer_reminder(self):
+        """顯示延後的客戶名稱提醒；顯示後標記為已提醒，存檔時不再重複擋。"""
+        hits = self._pending_reminder_hits
+        self._pending_reminder_hits = []
+        if not hits:
+            return
+        if self._button_click_in_progress():
+            # 計時器在按下滑鼠後才觸發：不跳提醒，讓該次點擊正常完成。
             return
         name = self.customer_combo.currentText().strip()
         if not name:
             return
-        key = name.casefold()
-        if key in self._declined_rule_customers:
-            return
-        if self._prompt_rule("客戶名稱", name, "contains_ci", ""):
-            self._declined_rule_customers.discard(key)
-        else:
-            self._declined_rule_customers.add(key)
+        self._reminded_customer = name.casefold()
+        show_keyword_reminder(self, hits)
 
     def refresh_data(self):
         self._update_customer_suggestions()
@@ -525,6 +601,14 @@ class EntryPage(QWidget):
         # 公司欄在此先以判別結果補齊(known 前綴先前尚未指派)，供比對使用。
         rec.company = rec.company or (det.company or "")
         hits = kws.check_record(rec, ctx.settings)
+        # 客戶名稱在輸入當下已提醒過 → 存檔時不再重複擋同一批規則；
+        # 其他範圍(出通單號／公司／報告類型)與尚未提醒的規則照常檢查。
+        if (self._reminded_customer is not None
+                and self._reminded_customer == rec.customer.strip().casefold()):
+            hits = [h for h in hits if h.scope != kws.DEFAULT_SCOPE]
+        # 存檔流程接手：取消尚未顯示的即時提醒，避免存檔完成後才彈出。
+        self._reminder_timer.stop()
+        self._pending_reminder_hits = []
         if hits and not confirm_keyword_warnings(self, hits, "新增紀錄"):
             return
 

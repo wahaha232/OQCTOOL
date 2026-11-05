@@ -139,6 +139,22 @@ class MainWindow(QMainWindow):
         self.switch_page(0)
         self._setup_system_tray()
         self._setup_day_guard()
+        # 舊版報告類型規則只檢查一次(第一次顯示視窗後)，避免啟動時擋住畫面。
+        self._legacy_rules_checked = False
+
+    def showEvent(self, event):                 # noqa: N802 - Qt 命名
+        super().showEvent(event)
+        if not self._legacy_rules_checked:
+            self._legacy_rules_checked = True
+            QTimer.singleShot(0, self._check_legacy_keyword_rules)
+
+    def _check_legacy_keyword_rules(self):
+        """啟動後檢查 v1.7.2 自動建立的報告類型規則（只詢問一次）。"""
+        from src.ui.keyword_manager_dialog import check_legacy_report_rules
+        try:
+            check_legacy_report_rules(self, self.context.settings)
+        except Exception as exc:                # pragma: no cover - 防禦性
+            log.warning("舊版關鍵字規則檢查失敗: %s", exc)
 
     # ------------------------------------------------------------------ #
     # 全域跨日守門員(2026/10)

@@ -21,11 +21,9 @@ from PySide6.QtWidgets import (QComboBox, QFileDialog, QHBoxLayout,
                                QTableWidget, QTableWidgetItem, QVBoxLayout,
                                QWidget)
 
-from src.services import keyword_service as kws
 from src.services.excel_service import (ExcelLockedError,
                                         RecordRowMismatchError)
 from src.ui.app_context import AppContext
-from src.ui.keyword_warning import confirm_keyword_warnings
 from src.ui.widgets import autosize, fill_row, setup_table
 from src.utils import helpers
 from src.utils.logger import get_logger
@@ -292,11 +290,7 @@ class RecordsPage(QWidget):
         if rec.excel_row is None:
             QMessageBox.warning(self, "無法刪除", "此列缺少 Excel 列資訊，無法定位刪除。")
             return
-        # 關鍵字警告：刪除對象的欄位命中規則才觸發；取消即中止(不刪除)。
-        # 命中時彙整為單一視窗；「繼續」仍會走下方既有的確認與 R1/R2 身分/備份流程。
-        hits = kws.check_record(rec, self.context.settings)
-        if hits and not confirm_keyword_warnings(self, hits, "刪除紀錄"):
-            return
+        # 刪除只保留原有的確認流程；關鍵字警告是針對登打內容，刪除時不再檢查。
         answer = QMessageBox.question(
             self, "確認刪除",
             f"確定要「刪除」以下紀錄？\n出通單號：{rec.document_number}\n"

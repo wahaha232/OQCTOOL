@@ -115,9 +115,9 @@ class SettingsPage(QWidget):
         kw_row = QHBoxLayout()
         self.keyword_chk = QCheckBox("啟用關鍵字警告")
         self.keyword_chk.setToolTip(
-            "啟用後，儲存或刪除紀錄時會依下方規則比對欄位內容；\n"
-            "命中時顯示警告原因並詢問「繼續／取消」。\n"
-            "規則清單為空時，不影響任何操作。")
+            "啟用後，快速登打輸入客戶名稱完成會即時提醒；\n"
+            "新增／編輯紀錄存檔前會依規則比對欄位內容並詢問「繼續／取消」。\n"
+            "刪除紀錄不檢查關鍵字；規則清單為空時不影響任何操作。")
         kw_row.addWidget(self.keyword_chk)
         self.keyword_manage_btn = QPushButton("管理關鍵字…")
         self.keyword_manage_btn.setToolTip("新增／編輯／刪除／啟停關鍵字規則。")
