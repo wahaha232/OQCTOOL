@@ -121,8 +121,13 @@ def test_records_reload_data_reads_and_updates_cache(qapp):
         called["n"] += 1
         return _Svc()
 
+    # 2026/11(DB 遷移)：UI 改經由 make_repository() 讀取；
+    # 仍以同一個 make_service 為底，驗證「呼叫一次、更新快取」的預期不變。
+    from src.services.record_repository import ExcelRecordRepository
     ctx = SimpleNamespace(current_records=[], excel_path="x",
-                          make_service=make_service)
+                          make_service=make_service,
+                          make_repository=lambda: ExcelRecordRepository(
+                              make_service))
     page = RecordsPage(ctx)
     page.reload_data()
     assert called["n"] == 1

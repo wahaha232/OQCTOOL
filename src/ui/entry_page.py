@@ -1,7 +1,7 @@
 """
 快速登打(提示詞 §17-24、§41-42)。
 核心：輸入出通單號 → 即時自動判別公司(CompanyDetector)，公司欄位 Read-Only。
-儲存流程走 ValidationService + ExcelService(含鎖定/備份)。
+儲存流程走 ValidationService + RecordRepository(含鎖定/備份)。
 """
 from __future__ import annotations
 
@@ -18,8 +18,10 @@ from src.models.oqc_record import OQCRecord
 from src.services import company_detector as cd
 from src.services import keyword_service as kws
 from src.services import validation_service as vs
-from src.services.excel_service import (ExcelLockedError,
-                                        ExcelSourceChangedError)
+from src.services.record_repository import (DuplicateDocumentError,
+                                            RecordConflictError,
+                                            StorageLockedError,
+                                            StorageReadError)
 from src.ui.app_context import AppContext
 from src.ui.keyword_manager_dialog import prompt_new_rule
 from src.ui.keyword_warning import (confirm_keyword_warnings,
@@ -619,60 +621,45 @@ class EntryPage(QWidget):
                 QMessageBox.Yes | QMessageBox.No) != QMessageBox.Yes:
             return
 
-        # 讀取既有單號以供重複檢查
-        # 注意：這裡刻意「不要」在此先 svc.close()；接著的寫入必須沿用同一份
-        # 已載入的 workbook，否則會為了檢查重複再多開一次整個 Excel
-        # （3000 列實測約 1.3 秒，等於每次儲存都白等一次）。
-        try:
-            svc = ctx.make_service()
-            svc.load()
-            existing = svc.all_document_numbers()
-        except Exception as exc:
-            QMessageBox.warning(self, "無法讀取 Excel",
-                                f"無法讀取 Excel：{exc}\n請確認已在［設定］選擇正確的檔案。")
-            return
-
-        # 驗證
-        result = vs.validate_for_save(rec, is_new=True,
-                                      existing_document_numbers=existing)
+        # 驗證必填欄位／公司別(不需讀檔)。重複單號改由 repository 在
+        # 「同一次讀檔」內檢查並寫入(仍維持每次儲存只讀一次 Excel)。
+        result = vs.validate_for_save(rec, is_new=True)
         if result.has_error:
             QMessageBox.warning(self, "無法儲存", result.error_text())
-            svc.close()
             return
-        if result.warnings:
-            reply = QMessageBox.question(
-                self, "重複單號",
-                f"{result.warnings[0]}\n\n仍要新增嗎？",
-                QMessageBox.Yes | QMessageBox.No)
-            if reply != QMessageBox.Yes:
-                svc.close()
-                return
 
         # known 前綴：統一以判別結果寫入(上述 no_prefix 已用使用者選定之 rec.company)
         if det.status == "known":
             rec.company = det.company or rec.company
         try:
-            # 沿用上面已載入的 svc（不再重新 load 整個 Excel）
-            # #20：補欄改由 add_record 在「檢查+備份」之後處理，避免在檢查/備份前
-            # 就修改記憶體表頭。
-            ensure_cols = ctx.settings.get_bool("auto_add_columns", True)
-            svc.add_record(rec, ensure_columns=ensure_cols)
-            svc.close()
-        except ExcelLockedError as exc:
+            # 補欄(#20)由儲存層在「檢查+備份」之後處理；設定值由 make_repository 帶入。
+            repo = ctx.make_repository()
+            try:
+                repo.add_record(rec)
+            except DuplicateDocumentError as dup:
+                reply = QMessageBox.question(
+                    self, "重複單號",
+                    f"{dup}\n\n仍要新增嗎？",
+                    QMessageBox.Yes | QMessageBox.No)
+                if reply != QMessageBox.Yes:
+                    return
+                repo.add_record(rec, allow_duplicate=True)
+        except StorageReadError as exc:
+            QMessageBox.warning(self, "無法讀取 Excel",
+                                f"無法讀取 Excel：{exc}\n請確認已在［設定］選擇正確的檔案。")
+            return
+        except StorageLockedError as exc:
             log.error("Excel 鎖定: %s", exc)
-            svc.close()
             QMessageBox.warning(self, "無法寫入 Excel", str(exc))
             return
-        except ExcelSourceChangedError as exc:
+        except RecordConflictError as exc:
             # R3：載入後檔案被其他程式修改 → 不覆蓋，重新載入最新資料。
             log.warning("Excel 已被修改: %s", exc)
-            svc.close()
-            QMessageBox.warning(self, "Excel 已被修改", str(exc))
+            QMessageBox.warning(self, exc.title, str(exc))
             ctx.reload()
             return
         except Exception as exc:
             log.error("儲存失敗: %s", exc)
-            svc.close()
             QMessageBox.critical(
                 self, "儲存錯誤",
                 "儲存失敗（你的輸入不會被清除）。\n可能原因：\n"

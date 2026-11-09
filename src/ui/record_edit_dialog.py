@@ -18,9 +18,10 @@ from src.models.oqc_record import OQCRecord
 from src.services import company_detector as cd
 from src.services import keyword_service as kws
 from src.services import validation_service as vs
-from src.services.excel_service import (ExcelLockedError,
-                                        ExcelSourceChangedError,
-                                        RecordRowMismatchError)
+from src.services.record_repository import (DuplicateDocumentError,
+                                            RecordConflictError,
+                                            StorageLockedError,
+                                            StorageReadError)
 from src.ui.app_context import AppContext
 from src.ui.keyword_warning import confirm_keyword_warnings
 from src.ui.widgets import NumberBox, SafeDateEdit
@@ -324,6 +325,7 @@ class RecordEditDialog(QDialog):
                          merged_box=self.merged_box_edit.text().strip(),
                          transport=transport,
                          excel_row=self.record.excel_row,
+                         record_id=self.record.record_id,
                          legacy_company=self.original_company)
         # 登錄時間(2026/11 修正)：
         #   - 使用者手動改過 → 寫入手動時間(解析成 datetime，Excel 維持日期型別)；
@@ -373,72 +375,57 @@ class RecordEditDialog(QDialog):
                 self, "併箱代號提醒", conflict + "\n\n仍要儲存嗎？",
                 QMessageBox.Yes | QMessageBox.No) != QMessageBox.Yes:
             return
-        # 單一 service：重複單號檢查與實際寫入共用同一份已載入的 workbook，
-        # 避免為同一支 Excel 連開兩次(比照 EntryPage 的單次載入流程)。
-        # R3：mtime 基準在此 load 時取得，寫入前 ensure_source_unchanged 仍會比對；
-        # 若期間 Excel 被外部修改，update_record 會丟 ExcelSourceChangedError 予以擋下。
+        # 驗證必填欄位／公司別(不需讀檔)。與其他筆單號重複的檢查改由
+        # repository 在「同一次讀檔」內完成並寫入(維持單次載入)。
+        result = vs.validate_for_save(newrec, is_new=False)
+        if result.has_error:
+            QMessageBox.warning(self, "無法儲存", result.error_text())
+            return
+
+        # §16：公司別變更須使用者確認套用
+        if self.original_company and newrec.company and \
+                newrec.company != self.original_company:
+            if QMessageBox.question(
+                    self, "公司別變更",
+                    f"公司別將由「{self.original_company}」變更為「{newrec.company}」。\n"
+                    "是否套用新的公司判別結果？",
+                    QMessageBox.Yes | QMessageBox.No) != QMessageBox.Yes:
+                return
+
+        # 補欄(#20)由儲存層在「檢查+備份」之後處理；設定值由 make_repository 帶入。
+        # R3：若期間 Excel 被外部修改，儲存層會丟 RecordConflictError 予以擋下。
         try:
-            svc = self.context.make_service()
+            repo = self.context.make_repository()
         except Exception as exc:
             QMessageBox.warning(self, "讀取失敗", f"讀取失敗：{exc}")
             return
         try:
             try:
-                svc.load()
-                others = [r.document_number for r in svc.read_all()
-                          if r.excel_row != self.record.excel_row]
-            except Exception as exc:
-                QMessageBox.warning(self, "讀取失敗", f"讀取失敗：{exc}")
-                return
-
-            result = vs.validate_for_save(newrec, is_new=False,
-                                          existing_document_numbers=others)
-            if result.has_error:
-                QMessageBox.warning(self, "無法儲存", result.error_text())
-                return
-            if result.warnings:
+                repo.update_record(newrec.record_id, newrec,
+                                   expected_doc=self.original_doc)
+            except DuplicateDocumentError as dup:
                 if QMessageBox.question(
-                        self, "重複單號", f"{result.warnings[0]}\n仍要儲存嗎？",
+                        self, "重複單號", f"{dup}\n仍要儲存嗎？",
                         QMessageBox.Yes | QMessageBox.No) != QMessageBox.Yes:
                     return
-
-            # §16：公司別變更須使用者確認套用
-            if self.original_company and newrec.company and \
-                    newrec.company != self.original_company:
-                if QMessageBox.question(
-                        self, "公司別變更",
-                        f"公司別將由「{self.original_company}」變更為「{newrec.company}」。\n"
-                        "是否套用新的公司判別結果？",
-                        QMessageBox.Yes | QMessageBox.No) != QMessageBox.Yes:
-                    return
-
-            # 需求 5：#20 補欄改由 update_record 在「檢查+備份」之後處理，
-            # 與新增路徑一致；缺「登錄時間」欄也會一起補(不再靜默漏寫時間)。
-            ensure_cols = self.context.settings.get_bool("auto_add_columns", True)
-            svc.update_record(newrec.excel_row, newrec,
-                              expected_doc=self.original_doc,
-                              ensure_columns=ensure_cols)
-        except ExcelLockedError as exc:
+                repo.update_record(newrec.record_id, newrec,
+                                   expected_doc=self.original_doc,
+                                   allow_duplicate=True)
+        except StorageReadError as exc:
+            QMessageBox.warning(self, "讀取失敗", f"讀取失敗：{exc}")
+            return
+        except StorageLockedError as exc:
             QMessageBox.warning(self, "無法寫入", str(exc))
             return
-        except RecordRowMismatchError as exc:
-            QMessageBox.warning(self, "資料已變動", str(exc))
-            self.context.reload()
-            return
-        except ExcelSourceChangedError as exc:
-            # R3：檔案在編輯期間被其他程式修改 → 不覆蓋，重新載入最新資料
-            QMessageBox.warning(self, "Excel 已被修改", str(exc))
+        except RecordConflictError as exc:
+            # R1/R3：列已變動或檔案在編輯期間被其他程式修改 → 不覆蓋，重新載入
+            QMessageBox.warning(self, exc.title, str(exc))
             self.context.reload()
             return
         except Exception as exc:
             QMessageBox.critical(self, "儲存錯誤",
                                  f"更新失敗（輸入不會被清除）：\n{exc}")
             return
-        finally:
-            try:
-                svc.close()
-            except Exception:
-                pass
         self.context.reload()
         QMessageBox.information(self, "完成", "✓ 紀錄已更新")
         self.accept()

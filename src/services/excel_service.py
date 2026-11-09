@@ -22,6 +22,8 @@ import openpyxl
 
 from src.models.oqc_record import OQCRecord
 from src.services.backup_service import BackupService
+from src.services.storage_errors import (RecordConflictError, StorageError,
+                                         StorageLockedError)
 from src.utils import helpers
 from src.utils.logger import get_logger
 
@@ -61,11 +63,11 @@ CREATED_AT_WIDTH = 21
 CREATED_AT_NUMBER_FORMAT = "yyyy/mm/dd hh:mm:ss"
 
 
-class ExcelLockedError(Exception):
+class ExcelLockedError(StorageLockedError):
     """檔案被 Excel 或其他程式鎖定時拋出。"""
 
 
-class RecordRowMismatchError(Exception):
+class RecordRowMismatchError(RecordConflictError):
     """快取列號與 Excel 現況不符、且無法安全重新定位時拋出。
 
     情境：畫面讀取後，使用者(或他人)在 Excel 手動插列/排序/刪列，
@@ -73,8 +75,10 @@ class RecordRowMismatchError(Exception):
     此時**絕不直接寫入**，以免靜默改錯列。
     """
 
+    title = "資料已變動"
 
-class ExcelSourceChangedError(Exception):
+
+class ExcelSourceChangedError(RecordConflictError):
     """Excel 自上回載入後已被其他程式修改時拋出（R3）。
 
     情境：載入 workbook 後到按下儲存之間，另一個人/程式存了同一個檔案。
@@ -82,8 +86,10 @@ class ExcelSourceChangedError(Exception):
     此時**絕不覆蓋**，要求使用者重新載入後再操作。
     """
 
+    title = "Excel 已被修改"
 
-class BackupFailedError(Exception):
+
+class BackupFailedError(StorageError):
     """寫入前的整檔備份失敗時拋出。
 
     備份是唯一的還原手段；備份失敗仍寫入會讓使用者以為有備份、實際沒有，
@@ -91,7 +97,7 @@ class BackupFailedError(Exception):
     """
 
 
-class MissingColumnError(Exception):
+class MissingColumnError(StorageError):
     """工作表缺少寫入必要的欄位時拋出（避免靜默只寫部分欄位）。"""
 
 
@@ -330,6 +336,7 @@ class ExcelService:
                 shipment_type=str(cells["ship"] or "").strip(),
                 report_type="",
                 excel_row=r,
+                record_id=r,          # Excel 實作：紀錄編號 = 列號
                 legacy_company=company,
             )
             if c_rep:

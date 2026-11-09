@@ -45,6 +45,14 @@ class OQCRecord:
     # 不會寫入 Excel。
     excel_row: int | None = None
     legacy_company: str = field(default="", repr=False)
+    # 紀錄編號(2026/11，DB 遷移)：儲存層用來識別「哪一筆」的編號。
+    # Excel 實作中等於 excel_row；之後改 SQLite 時為資料表主鍵。
+    record_id: int | None = None
+
+    def __post_init__(self):
+        # 相容舊呼叫：只帶 excel_row 時，紀錄編號沿用列號。
+        if self.record_id is None and self.excel_row is not None:
+            self.record_id = self.excel_row
 
     # ------------------------------------------------------------------ #
     # 簡單存取值域檢查(不包含 是否判別 等業務規則，那些在 ValidationService)

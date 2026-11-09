@@ -32,7 +32,7 @@ from PySide6.QtWidgets import (QComboBox, QDateEdit, QFrame, QGridLayout,
                                QMessageBox, QPushButton, QTableWidget,
                                QVBoxLayout, QWidget)
 
-from src.services.excel_service import ExcelLockedError
+from src.services.record_repository import StorageLockedError
 from src.ui.app_context import AppContext
 from src.ui.widgets import autosize, fill_row, setup_table
 from src.utils import helpers
@@ -706,18 +706,13 @@ class HomePage(QWidget):
             self._set_status("尚未選擇 Excel，請至［設定］選擇。")
             return None
         try:
-            svc = ctx.make_service()
-            try:
-                svc.load()
-                recs = svc.read_all()
-            finally:
-                # 讀取失敗時也要關閉 workbook(否則檔案 handle/資源未釋放)。
-                svc.close()
+            # list_records 成功或失敗都會自行關閉 workbook(檔案 handle/資源)。
+            recs = ctx.make_repository().list_records()
         except FileNotFoundError as exc:
             self._set_status("找不到 Excel 檔")
             QMessageBox.warning(self, "讀取失敗", str(exc))
             return None
-        except ExcelLockedError as exc:
+        except StorageLockedError as exc:
             self._set_status("Excel 被鎖定")
             QMessageBox.warning(self, "讀取失敗", str(exc))
             return None

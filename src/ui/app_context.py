@@ -7,6 +7,8 @@ UI 依此 Refresh；不在此存放任何正式資料庫。
 from __future__ import annotations
 
 from src.services.excel_service import ExcelService
+from src.services.record_repository import (ExcelRecordRepository,
+                                            RecordRepository)
 from src.utils.settings_manager import SettingsManager
 
 
@@ -35,30 +37,32 @@ class AppContext:
     def make_service(self) -> ExcelService:
         return ExcelService(self.excel_path, sheet_name=self.sheet_name)
 
+    def make_repository(self) -> RecordRepository:
+        """取得資料存取物件(UI 一律透過它讀寫紀錄，不直接操作 ExcelService)。
+
+        每次呼叫都讀取目前設定，確保「自動補欄」等選項即時生效。
+        """
+        return ExcelRecordRepository(
+            self.make_service,
+            auto_add_columns=self.settings.get_bool("auto_add_columns", True))
+
     def reload(self) -> bool:
-        """重新讀取 Excel → 更新 current_records。失敗回 False 並設 last_error。"""
+        """重新讀取紀錄 → 更新 current_records。失敗回 False 並設 last_error。"""
         if not self.excel_path:
             self.last_error = "尚未選擇 Excel 檔，請先至［設定］選擇。"
             return False
-        svc = None
         try:
-            svc = self.make_service()
-            svc.load()
-            self.current_records = svc.read_all()
+            repo = self.make_repository()
+            # list_records 成功或失敗都會自行關閉 workbook(檔案 handle／資源)。
+            self.current_records = repo.list_records()
             # 確保工作表名以實際為準
-            self.sheet_name = svc.sheet_name
-            self.settings.set("sheet_name", svc.sheet_name)
-            self.settings.save()
+            actual = getattr(repo, "sheet_name", None)
+            if actual:
+                self.sheet_name = actual
+                self.settings.set("sheet_name", actual)
+                self.settings.save()
             self.last_error = None
             return True
         except Exception as exc:
             self.last_error = f"讀取 Excel 失敗：{exc}"
             return False
-        finally:
-            # 成功或失敗都要關閉：load/read_all 例外時若沒 close，
-            # workbook 會留在記憶體中未釋放(檔案 handle／資源)。
-            if svc is not None:
-                try:
-                    svc.close()
-                except Exception:
-                    pass

@@ -1,7 +1,7 @@
 """
 紀錄管理(提示詞 §29-30)
 顯示欄位並支援搜尋/排序/篩選/修改/刪除/匯出 Excel。
-※編輯/刪除前皆會先在 ExcelService 內做備份；歷史公司列保持原值(讀 Excel, 不重算 §48)。
+※編輯/刪除前皆會先由儲存層(RecordRepository)做備份；歷史公司列保持原值(讀 Excel, 不重算 §48)。
 
 介面最佳化(2026/09/23 P0)：
   - 月份/日期/出口國內置中、數量/箱數右對齊、出通單號等寬字體。
@@ -21,8 +21,8 @@ from PySide6.QtWidgets import (QComboBox, QFileDialog, QHBoxLayout,
                                QTableWidget, QTableWidgetItem, QVBoxLayout,
                                QWidget)
 
-from src.services.excel_service import (ExcelLockedError,
-                                        RecordRowMismatchError)
+from src.services.record_repository import (RecordConflictError,
+                                            StorageLockedError)
 from src.ui.app_context import AppContext
 from src.ui.widgets import autosize, fill_row, setup_table
 from src.utils import helpers
@@ -181,10 +181,7 @@ class RecordsPage(QWidget):
             self.table.setRowCount(0)
             return
         try:
-            svc = ctx.make_service()
-            svc.load()
-            all_recs = svc.read_all()
-            svc.close()
+            all_recs = ctx.make_repository().list_records()
             ctx.current_records = all_recs
         except Exception as exc:
             log.error("紀錄讀取失敗: %s", exc)
@@ -287,7 +284,7 @@ class RecordsPage(QWidget):
         rec = self._selected_record()
         if rec is None:
             return
-        if rec.excel_row is None:
+        if rec.record_id is None:
             QMessageBox.warning(self, "無法刪除", "此列缺少 Excel 列資訊，無法定位刪除。")
             return
         # 刪除只保留原有的確認流程；關鍵字警告是針對登打內容，刪除時不再檢查。
@@ -301,15 +298,13 @@ class RecordsPage(QWidget):
         if answer != QMessageBox.Yes:
             return
         try:
-            svc = self.context.make_service()
-            svc.load()
-            svc.soft_delete_record(rec.excel_row, rec.document_number)
-            svc.close()
-        except ExcelLockedError as exc:
+            self.context.make_repository().soft_delete_record(
+                rec.record_id, rec.document_number)
+        except StorageLockedError as exc:
             QMessageBox.warning(self, "無法刪除", str(exc))
             return
-        except RecordRowMismatchError as exc:
-            QMessageBox.warning(self, "資料已變動", str(exc))
+        except RecordConflictError as exc:
+            QMessageBox.warning(self, exc.title, str(exc))
             self.context.reload()
             self.refresh_data()          # 由 reload 更新快取後重繪(不重讀)
             return
