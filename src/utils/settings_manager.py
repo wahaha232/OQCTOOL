@@ -25,6 +25,72 @@ def runtime_base_dir() -> str:
 def default_config_path() -> str:
     return os.path.join(runtime_base_dir(), DEFAULT_CONFIG_DIR_NAME, DEFAULT_CONFIG_FILE_NAME)
 
+
+# ---------------------------------------------------------------------- #
+# 內建資料庫(SQLite，2026/11 DB 遷移)預設位置
+# ---------------------------------------------------------------------- #
+DEFAULT_DATA_DIR_NAME = "data"
+DEFAULT_DB_FILE_NAME = "oqc_records.db"
+APP_DIR_NAME = "OQCTOOL"
+# 雲端同步資料夾的常見名稱(路徑任一層符合即視為雲端同步，不放資料庫)
+CLOUD_SYNC_MARKERS = ("onedrive", "dropbox", "google drive", "googledrive",
+                      "icloud drive", "iclouddrive", "box sync", "nextcloud",
+                      "seafile", "pcloud")
+
+
+def _is_network_drive(path: str) -> bool:
+    """UNC 路徑或對應的網路磁碟機 → True(Windows 才判斷磁碟機類型)。"""
+    full = os.path.abspath(path)
+    if full.startswith("\\\\") or full.startswith("//"):
+        return True
+    if os.name != "nt":
+        return False
+    drive = os.path.splitdrive(full)[0]
+    if not drive:
+        return False
+    try:
+        import ctypes
+        drive_remote = 4
+        return ctypes.windll.kernel32.GetDriveTypeW(drive + "\\") == drive_remote
+    except Exception:
+        return False
+
+
+def _is_cloud_synced(path: str) -> bool:
+    parts = os.path.abspath(path).replace("/", "\\").lower().split("\\")
+    for part in parts:
+        for marker in CLOUD_SYNC_MARKERS:
+            # 例：OneDrive、OneDrive - 公司名稱、Dropbox (Personal)
+            if part == marker or part.startswith(marker + " ") \
+                    or part.startswith(marker + "-"):
+                return True
+    return False
+
+
+def is_unsafe_db_location(path: str) -> bool:
+    """資料庫不適合放的位置：網路磁碟／UNC／雲端同步資料夾。
+
+    SQLite 的檔案鎖在網路磁碟上不可靠；雲端同步會在寫入途中複製檔案，
+    兩者都可能讓資料庫損毀，所以預設位置一律避開。
+    """
+    return _is_network_drive(path) or _is_cloud_synced(path)
+
+
+def default_db_path() -> str:
+    """資料庫預設路徑：與 config 同層的 data\\oqc_records.db。
+
+    與 default_config_path 相同以 runtime_base_dir 為準(打包後 = exe 所在資料夾)。
+    若該位置在網路磁碟或雲端同步資料夾，改用本機
+    %LOCALAPPDATA%\\OQCTOOL\\data\\oqc_records.db。
+    """
+    preferred = os.path.join(runtime_base_dir(), DEFAULT_DATA_DIR_NAME,
+                             DEFAULT_DB_FILE_NAME)
+    if not is_unsafe_db_location(preferred):
+        return preferred
+    local = os.environ.get("LOCALAPPDATA") or os.path.expanduser("~")
+    return os.path.join(local, APP_DIR_NAME, DEFAULT_DATA_DIR_NAME,
+                        DEFAULT_DB_FILE_NAME)
+
 DEFAULTS = {
     "excel_file": "",
     "sheet_name": "NEW",

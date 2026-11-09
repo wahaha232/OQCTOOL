@@ -15,7 +15,8 @@ ExcelService
 from __future__ import annotations
 
 import os
-
+from dataclasses import dataclass
+from dataclasses import field as dc_field
 from datetime import date, datetime
 
 import openpyxl
@@ -99,6 +100,14 @@ class BackupFailedError(StorageError):
 
 class MissingColumnError(StorageError):
     """工作表缺少寫入必要的欄位時拋出（避免靜默只寫部分欄位）。"""
+
+
+@dataclass
+class ParsedRow:
+    """iter_parsed_rows 的單列結果：解析後紀錄＋是否軟刪除＋原始儲存格值。"""
+    record: OQCRecord
+    deleted: bool = False
+    raw: dict = dc_field(default_factory=dict)
 
 
 class ExcelService:
@@ -257,11 +266,21 @@ class ExcelService:
     # 讀取
     # ------------------------------------------------------------------ #
     def read_all(self) -> list[OQCRecord]:
+        return [row.record for row in self.iter_parsed_rows()
+                if not row.deleted]
+
+    def iter_parsed_rows(self, include_deleted: bool = False):
+        """逐列解析工作表(read_all 與 DB 匯入共用同一套解析規則)。
+
+        回傳 ParsedRow 清單；include_deleted=False 時不含軟刪除列。
+        軟刪除列也會照同一規則解析(日期/月份沿用)，供匯入保留刪除狀態。
+        ParsedRow.raw 保留原始儲存格值(月份/日期/報告類型/刪除註記)，供匯入標記。
+        """
         ws = self.worksheet
         if ws is None:
             raise RuntimeError("尚未載入 Excel")
         cmap = self.column_map
-        records: list[OQCRecord] = []
+        records: list[ParsedRow] = []
         last_month = 0
         last_date = None
         start = self.header_row + 1
@@ -322,7 +341,7 @@ class ExcelService:
                 eff_month = eff_date.month
                 last_month = eff_month
 
-            if is_deleted:
+            if is_deleted and not include_deleted:
                 continue  # 軟刪除列：資料保留但不輸出(已更新 last_* 供後續沿用)
 
             company = str(cells["company"] or "").strip()
@@ -339,8 +358,8 @@ class ExcelService:
                 record_id=r,          # Excel 實作：紀錄編號 = 列號
                 legacy_company=company,
             )
+            rep = ws.cell(row=r, column=c_rep).value if c_rep else None
             if c_rep:
-                rep = ws.cell(row=r, column=c_rep).value
                 rec.report_type = helpers.report_value_to_text(rep)
             if c_qty:
                 rec.quantity = helpers.to_int_number(
@@ -365,7 +384,10 @@ class ExcelService:
                         text = str(raw_created).strip()
                         rec.created_at_text = text
                         rec.created_at = helpers.parse_datetime_string(text)
-            records.append(rec)
+            records.append(ParsedRow(
+                record=rec, deleted=is_deleted,
+                raw={"month": month_raw, "date": date_val, "report_type": rep,
+                     "deleted_mark": mark_raw}))
         return records
 
     def all_document_numbers(self) -> list[str]:
