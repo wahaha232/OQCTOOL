@@ -69,5 +69,19 @@ def run() -> int:
     return app.exec()
 
 
+def _self_test_folder() -> str | None:
+    """`--self-test <資料夾>`：維護用冒煙測試(只在該資料夾內產生假資料)。"""
+    if "--self-test" not in sys.argv:
+        return None
+    i = sys.argv.index("--self-test")
+    return sys.argv[i + 1] if i + 1 < len(sys.argv) else ""
+
+
 if __name__ == "__main__":
+    _folder = _self_test_folder()
+    if _folder is not None:
+        if not _folder:
+            sys.exit(2)
+        from src.self_test import run as _run_self_test
+        sys.exit(_run_self_test(_folder))
     sys.exit(run())

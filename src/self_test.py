@@ -1,0 +1,132 @@
+"""
+打包後冒煙測試(2026/11 v1.8.0)
+==============================
+用法(維護人員用，一般使用者不需要)：
+
+    OQC紀錄表登打小幫手.exe --self-test <空的測試資料夾>
+
+只在 <測試資料夾> 內產生假資料：設定檔、樣本 Excel、資料庫、匯出檔，
+**不會讀寫正式設定與正式資料**。流程：
+  1. 產生假資料樣本 Excel(3 筆，其中 1 筆已刪除)。
+  2. 建立主視窗(不顯示) → 確認首次啟動狀態(沒有資料庫)。
+  3. 用正式匯入流程(run_formal_import)匯入 → 核對一致 → 設定頁啟用資料庫。
+  4. 快速登打新增 1 筆。
+  5. 紀錄管理匯出 Excel → 用 openpyxl 讀回確認筆數與型別。
+結果寫到 <測試資料夾>\\self_test_result.json；全部通過回傳 0，否則 1。
+"""
+from __future__ import annotations
+
+import json
+import os
+import traceback
+from datetime import datetime
+
+
+def _make_sample_excel(path: str) -> None:
+    import openpyxl
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "NEW"
+    ws.append(["月份", "日期", "客戶名稱", "公司", "出通單號", "出口/國內",
+               "報告類型(1紙本/2電子)", "數量", "箱數", "併箱", "運送方式",
+               "登錄時間", "刪除註記"])
+    ws.append([10, datetime(2026, 10, 1), "客戶A", "力禾", "SCO-SELF-0001", "出口",
+               1, 1200, 2, None, "AIR", datetime(2026, 10, 1, 9, 0, 0), None])
+    ws.append([None, None, "客戶B", "力垣", "LIP-SELF-0002", "國內",
+               2, 500, 1, None, None, None, None])
+    ws.append([10, datetime(2026, 10, 2), "客戶C", "交邦", "KOH-SELF-0003", "出口",
+               1, 300, 1, None, "BOAT", None, "DEL:2026/10/02"])
+    wb.save(path)
+    wb.close()
+
+
+def run(folder: str) -> int:
+    folder = os.path.abspath(folder)
+    os.makedirs(folder, exist_ok=True)
+    result: dict = {"folder": folder, "steps": {}, "ok": False}
+    steps = result["steps"]
+
+    def check(name: str, cond: bool, detail="") -> bool:
+        steps[name] = {"ok": bool(cond), "detail": str(detail)}
+        return bool(cond)
+
+    try:
+        import sys
+        if not getattr(sys, "frozen", False):
+            # 原始碼執行可用 offscreen；打包版為瘦身未含 offscreen 外掛，
+            # 改用一般平台但「不顯示任何視窗」(主視窗不 show、對話框全部攔截)。
+            os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        from PySide6.QtWidgets import QApplication, QMessageBox
+
+        from src.services import formal_import as fi
+        from src.ui.app_context import AppContext
+        from src.ui.main_window import MainWindow
+
+        def _no_tray(self):                    # 測試中不在系統匣放圖示
+            self._tray_shown_once = True
+            self._was_maximized = False
+            self._tray_was_maximized = False
+            self._tray = None
+        MainWindow._setup_system_tray = _no_tray
+        from src.utils.settings_manager import SettingsManager
+        from src.version import __version__
+
+        app = QApplication.instance() or QApplication([])
+        # 測試中不跳出任何對話框
+        QMessageBox.information = staticmethod(lambda *a, **k: QMessageBox.Ok)
+        QMessageBox.warning = staticmethod(lambda *a, **k: QMessageBox.Ok)
+        QMessageBox.critical = staticmethod(lambda *a, **k: QMessageBox.Ok)
+        QMessageBox.question = staticmethod(lambda *a, **k: QMessageBox.Yes)
+        QMessageBox.exec = lambda self: 0
+        result["version"] = __version__
+
+        xlsx = os.path.join(folder, "sample.xlsx")
+        db = os.path.join(folder, "data", "oqc_records.db")
+        cfg = os.path.join(folder, "config", "settings.json")
+        _make_sample_excel(xlsx)
+        sm = SettingsManager(cfg)
+        sm.set("excel_file", xlsx)
+        sm.set("sheet_name", "NEW")
+        sm.set("db_file", db)
+        sm.save(force=True)
+
+        ctx = AppContext(SettingsManager(cfg))
+        ctx.reload()
+        win = MainWindow(ctx)
+        win.refresh_all_pages()
+        check("1_啟動且首次狀態正確", ctx.needs_import() and not ctx.has_database()
+              and win.offer_first_run_setup() == "later")
+
+        out = fi.run_formal_import(xlsx, "NEW", db)
+        check("2_匯入核對一致", out.ok, getattr(out, "summary", ""))
+        win.settings_page._on_import_succeeded(out.db_path)
+        check("3_啟用資料庫", ctx.has_database() and len(ctx.current_records) == 2,
+              len(ctx.current_records))
+
+        entry = win.entry
+        entry.customer_combo.setEditText("客戶D")
+        entry.doc_edit.setText("SCO-SELF-0004")
+        entry.radio_domestic.setChecked(True)
+        entry.quantity_edit.setValue(800)
+        entry.box_edit.setValue(3)
+        entry.save_record()
+        docs = [r.document_number for r in ctx.current_records]
+        check("4_新增一筆", "SCO-SELF-0004" in docs and len(docs) == 3, len(docs))
+
+        export = os.path.join(folder, "export.xlsx")
+        n = win.records.export_to(export, include_deleted=True)
+        import openpyxl
+        ws = openpyxl.load_workbook(export)["NEW"]
+        row2 = [c.value for c in ws[2]]
+        check("5_匯出", n == 4 and ws.max_row == 5
+              and isinstance(row2[1], datetime) and row2[7] == 1200
+              and ws.cell(row=1, column=13).value == "刪除註記", f"{n} 筆")
+        win.hide()
+        app.processEvents()
+        result["ok"] = all(s["ok"] for s in steps.values())
+    except Exception:
+        result["error"] = traceback.format_exc()
+    with open(os.path.join(folder, "self_test_result.json"), "w",
+              encoding="utf-8") as f:
+        json.dump(result, f, ensure_ascii=False, indent=2)
+    return 0 if result["ok"] else 1

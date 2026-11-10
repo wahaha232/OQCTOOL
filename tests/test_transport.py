@@ -1,4 +1,4 @@
-"""出口運送方式(AIR/BOAT)測試：Excel 讀寫/自動補欄、統計、僅出口。"""
+"""出口運送方式(AIR/BOAT)測試：資料庫讀寫、Excel 匯入讀取、統計、僅出口。"""
 import os
 import sys
 import datetime as dt
@@ -22,47 +22,34 @@ def _rec(doc, ship="出口", transport=""):
                      transport=transport)
 
 
-def test_excel_transport_roundtrip(tmp_path):
+def test_db_transport_roundtrip(tmp_path):
+    """運送方式存入資料庫後讀回不變(2026/11：原 Excel 讀寫測試改為資料庫)。"""
+    from src.services.sqlite_repository import SqliteRecordRepository
+    repo = SqliteRecordRepository.create(str(tmp_path / "t.db"))
+    repo.add_record(_rec("S-AIR", transport="AIR"))
+    repo.add_record(_rec("S-BOAT", transport="boat"))
+    got = {r.document_number: r.transport for r in repo.list_records()}
+    assert got["S-AIR"] == "AIR"
+    assert got["S-BOAT"] == "BOAT"
+
+
+def test_excel_transport_is_imported(tmp_path):
+    """舊 Excel 的「運送方式」欄可被讀取(匯入用)。"""
     p = tmp_path / "t.xlsx"
     wb = openpyxl.Workbook()
     ws = wb.active
     ws.title = "NEW"
     for i, h in enumerate(HDRS, start=1):
         ws.cell(row=1, column=i).value = h
+    ws.append([10, dt.datetime(2026, 10, 1), "客戶A", "力禾", "S-AIR", "出口", 1,
+               100, 1, None, "air", None])
     wb.save(p)
     wb.close()
     svc = ExcelService(str(p), "NEW")
     svc.load()
-    svc.add_record(_rec("S-AIR", transport="AIR"))
-    svc.add_record(_rec("S-BOAT", transport="BOAT"))
+    got = {r.document_number: r.transport for r in svc.read_all()}
     svc.close()
-    svc2 = ExcelService(str(p), "NEW")
-    svc2.load()
-    got = {r.document_number: r.transport for r in svc2.read_all()}
-    svc2.close()
     assert got["S-AIR"] == "AIR"
-    assert got["S-BOAT"] == "BOAT"
-
-
-def test_excel_ensure_transport_column_on_save(tmp_path):
-    p = tmp_path / "u.xlsx"
-    wb = openpyxl.Workbook()
-    ws = wb.active
-    ws.title = "NEW"
-    # 舊檔：無「運送方式」欄
-    for i, h in enumerate(["月份", "日期", "客戶名稱", "公司", "出通單號",
-                           "出口/國內", "報告類型(1紙本/2電子)", "刪除註記"], start=1):
-        ws.cell(row=1, column=i).value = h
-    wb.save(p)
-    wb.close()
-    svc = ExcelService(str(p), "NEW")
-    svc.load()
-    assert svc.column_map.get("transport") is None
-    svc.add_record(_rec("S-1", transport="AIR"), ensure_columns=True)
-    svc.close()
-    ws2 = openpyxl.load_workbook(p)["NEW"]
-    headers = [ws2.cell(row=1, column=c).value for c in range(1, ws2.max_column + 1)]
-    assert "運送方式" in headers, headers
 
 
 def test_transport_counts_export_only():

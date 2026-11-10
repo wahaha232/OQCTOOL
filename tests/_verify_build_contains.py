@@ -172,22 +172,29 @@ def main() -> int:
     print("=== 2026/10 修正（登錄時間／跨日換日／版面重構）===")
     oct_ok = True
 
-    es_src = module_source("src.services.excel_service")
-    es_ok = all(t in es_src for t in
-                ("created_at", "ensure_created_at_column", "_write_stamp",
-                 "登錄時間", "OQCRecord"))
-    print(f"    excel_service(登錄時間)      -> {'OK' if es_ok else 'MISSING'}")
-    oct_ok &= es_ok
+    # 2026/11 DB 遷移：資料存在內建 SQLite；Excel 只剩匯入讀取與匯出新檔
+    sq_src = module_source("src.services.sqlite_repository")
+    sq_ok = all(t in sq_src for t in
+                ("created_at", "SqliteRecordRepository", "list_export_rows",
+                 "BEGIN IMMEDIATE", "OQCRecord"))
+    print(f"    sqlite_repository(資料庫)    -> {'OK' if sq_ok else 'MISSING'}")
+    oct_ok &= sq_ok
 
-    # _write_stamp 必須真的存在成 code object，否則只是同名字串
     import ast
 
     def has_code_object(src: str, name: str) -> bool:
         return f"<code object {name}" in src
 
-    stamp_ok = has_code_object(es_src, "_write_stamp")
-    print(f"    excel_service(_write_stamp 存在) -> {'OK' if stamp_ok else 'MISSING'}")
-    oct_ok &= stamp_ok
+    ex_src = module_source("src.services.excel_exporter")
+    ex_ok = has_code_object(ex_src, "export_records") and "freeze_panes" in ex_src
+    print(f"    excel_exporter(匯出新檔)     -> {'OK' if ex_ok else 'MISSING'}")
+    oct_ok &= ex_ok
+
+    es_src = module_source("src.services.excel_service")
+    es_ok = (has_code_object(es_src, "iter_parsed_rows")
+             and not has_code_object(es_src, "_write_record_at"))
+    print(f"    excel_service(只剩唯讀解析)  -> {'OK' if es_ok else 'MISSING'}")
+    oct_ok &= es_ok
 
     hp10_tokens = ("_check_day_rollover", "_today_marker", "showEvent",
                    "QHBoxLayout", "登錄時間")
@@ -211,9 +218,9 @@ def main() -> int:
 
     sp_src = module_source("src.ui.settings_page")
     sp_ok = all(t in sp_src for t in
-                ("add_stamp_btn", "refresh_stamp_status",
-                 "ensure_created_at_column_in_file"))
-    print(f"    settings_page(建立登錄時間欄) -> {'OK' if sp_ok else 'MISSING'}")
+                ("change_db_location", "open_import_dialog", "backup_now",
+                 "set_and_save"))
+    print(f"    settings_page(資料庫設定)    -> {'OK' if sp_ok else 'MISSING'}")
     oct_ok &= sp_ok
 
     th10_ok = "Quick" in th_src and "CardValueHi" in th_src

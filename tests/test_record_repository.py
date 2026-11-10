@@ -1,10 +1,10 @@
-"""RecordRepository 共用介面契約測試 — DB 遷移第 1～2 天。
+"""RecordRepository 介面契約測試 — DB 遷移第 1～2 天建立，第 5 天整理。
 
-同一組測試同時跑 ExcelRecordRepository 與 SqliteRecordRepository(parametrize)，
-確認兩者對 UI 的行為一致。只屬於單一實作的檢查(例如 Excel 的列號、檔案被
-外部修改)以 backend.name 判斷或寫成獨立測試。
+原本同一組測試同時跑 Excel 版與 SQLite 版(parametrize)；第 5 天 Excel 寫入
+程式移除後，只保留 SQLite 版(介面契約內容不變)。Excel 專屬的檢查
+(列號、檔案被 Excel 鎖定、外部修改)已隨功能一併刪除。
 
-全部使用 tmp_path 內臨時建立的樣本檔，不碰正式 Excel 與正式資料庫。
+全部使用 tmp_path 內臨時建立的樣本檔，不碰正式資料庫。
 """
 from __future__ import annotations
 
@@ -14,40 +14,21 @@ import os
 import sqlite3
 from datetime import datetime
 
-import openpyxl
 import pytest
 
 from src.models.oqc_record import OQCRecord
-from src.services import excel_service as xs
 from src.services import sqlite_repository as sq
 from src.services.record_repository import (DuplicateDocumentError,
-                                            ExcelRecordRepository,
                                             RecordConflictError,
                                             RecordRepository, StorageError,
                                             StorageLockedError,
                                             StorageReadError)
 
-HEADERS = ["月份", "日期", "客戶名稱", "公司", "出通單號", "出口/國內",
-           "報告類型(1紙本/2電子)", "數量", "箱數", "併箱", "運送方式",
-           "登錄時間", "刪除註記"]
 INITIAL_DOCS = ["SCO-001", "SCO-002"]
 
 
-def _make_book(path: str, docs: list[str]) -> None:
-    wb = openpyxl.Workbook()
-    ws = wb.active
-    ws.title = "NEW"
-    ws.append(HEADERS)
-    for i, doc in enumerate(docs):
-        ws.append([9, datetime(2026, 9, 8), f"客戶{chr(65 + i)}", "力禾", doc,
-                   "出口", "1", 1000, 1, None, "AIR",
-                   datetime(2026, 9, 8, 9, 0, 0), None])
-    wb.save(path)
-    wb.close()
-
-
 def _seed_record(i: int, doc: str) -> OQCRecord:
-    """與 _make_book 同內容的紀錄(SQLite 用)。"""
+    """初始資料。"""
     return OQCRecord(month=9, date=datetime(2026, 9, 8),
                      customer=f"客戶{chr(65 + i)}", company="力禾",
                      document_number=doc, shipment_type="出口",
@@ -78,25 +59,6 @@ class Backend:
         return _fingerprint(self.path)
 
 
-def _excel_backend(tmp_path, monkeypatch) -> Backend:
-    # 備份寫到 tmp_path 底下，避免動到使用者設定的備份目錄
-    monkeypatch.setattr(xs.BackupService, "create_backup",
-                        lambda self: str(tmp_path / "bak.xlsx"))
-    path = str(tmp_path / "sample.xlsx")
-    _make_book(path, INITIAL_DOCS)
-
-    @contextlib.contextmanager
-    def lock():
-        with monkeypatch.context() as m:
-            m.setattr(xs.ExcelService, "is_file_locked",
-                      staticmethod(lambda p: True))
-            yield
-
-    return Backend("excel", path,
-                   lambda p: ExcelRecordRepository.for_file(p, "NEW"),
-                   initial_ids=[2, 3], next_id=4, lock=lock)
-
-
 def _sqlite_backend(tmp_path, monkeypatch) -> Backend:
     path = str(tmp_path / "sample.db")
     repo = sq.SqliteRecordRepository.create(path)
@@ -118,10 +80,9 @@ def _sqlite_backend(tmp_path, monkeypatch) -> Backend:
                    initial_ids=[1, 2], next_id=3, lock=lock)
 
 
-@pytest.fixture(params=["excel", "sqlite"])
-def backend(request, tmp_path, monkeypatch) -> Backend:
-    maker = _excel_backend if request.param == "excel" else _sqlite_backend
-    return maker(tmp_path, monkeypatch)
+@pytest.fixture
+def backend(tmp_path, monkeypatch) -> Backend:
+    return _sqlite_backend(tmp_path, monkeypatch)
 
 
 def _new(doc: str, customer: str = "客戶Z") -> OQCRecord:
@@ -142,8 +103,6 @@ def test_list_records_sets_record_id(backend):
     recs = backend.repo().list_records()
     assert [r.document_number for r in recs] == INITIAL_DOCS
     assert [r.record_id for r in recs] == backend.initial_ids
-    if backend.name == "excel":
-        assert all(r.record_id == r.excel_row for r in recs)
 
 
 def test_list_records_fields(backend):
@@ -168,8 +127,6 @@ def test_add_record_and_read_back(backend):
     rid = repo.add_record(rec)
     assert rid == backend.next_id
     assert rec.record_id == rid
-    if backend.name == "excel":
-        assert rec.excel_row == rid
     back = {r.document_number: r for r in repo.list_records()}
     hit = back["SCO-NEW-1"]
     assert hit.record_id == rid
@@ -247,8 +204,6 @@ def test_update_wrong_identity_is_conflict(backend):
     first_id = backend.initial_ids[0]
     with pytest.raises(RecordConflictError) as ei:
         repo.update_record(first_id, _new("SCO-X"), expected_doc="NOT-EXIST")
-    if backend.name == "excel":
-        assert isinstance(ei.value, xs.RecordRowMismatchError)
     assert ei.value.title == "資料已變動"
 
 
@@ -259,17 +214,12 @@ def test_soft_delete(backend):
     docs = [r.document_number for r in repo.list_records()]
     assert docs == ["SCO-001"]
     # 資料保留，只加刪除註記
-    if backend.name == "excel":
-        wb = openpyxl.load_workbook(backend.path)
-        mark = wb["NEW"].cell(row=target.record_id, column=len(HEADERS)).value
-        wb.close()
-    else:
-        conn = sqlite3.connect(backend.path)
-        mark, deleted, doc = conn.execute(
-            "SELECT deleted_note, deleted, document_number FROM records "
-            "WHERE id = ?", (target.record_id,)).fetchone()
-        conn.close()
-        assert deleted == 1 and doc == "SCO-002"
+    conn = sqlite3.connect(backend.path)
+    mark, deleted, doc = conn.execute(
+        "SELECT deleted_note, deleted, document_number FROM records "
+        "WHERE id = ?", (target.record_id,)).fetchone()
+    conn.close()
+    assert deleted == 1 and doc == "SCO-002"
     assert str(mark).startswith("DEL:")
 
 
@@ -280,9 +230,7 @@ def test_locked_storage_raises_storage_locked(backend):
     with backend.lock():
         with pytest.raises(StorageLockedError) as ei:
             repo.add_record(_new("SCO-LOCK"))
-        if backend.name == "excel":
-            assert isinstance(ei.value, xs.ExcelLockedError)
-            assert "可能正在 Microsoft Excel 中開啟" in str(ei.value)
+        assert "資料庫目前被其他程式使用中" in str(ei.value)
         with pytest.raises(StorageLockedError):
             repo.update_record(first_id, _new("SCO-001"), expected_doc="SCO-001")
         with pytest.raises(StorageLockedError):
@@ -292,8 +240,7 @@ def test_locked_storage_raises_storage_locked(backend):
 
 
 def test_missing_storage_is_read_error(backend, tmp_path):
-    missing = str(tmp_path / ("nope.xlsx" if backend.name == "excel"
-                              else "nope.db"))
+    missing = str(tmp_path / "nope.db")
     backend.path = missing
     repo = backend.repo()
     with pytest.raises(StorageReadError) as ei:
@@ -305,54 +252,9 @@ def test_missing_storage_is_read_error(backend, tmp_path):
 
 
 # --------------------------------------------------------------------- #
-# 只屬於 Excel 實作
-# --------------------------------------------------------------------- #
-def test_excel_add_loads_workbook_once(tmp_path, monkeypatch):
-    be = _excel_backend(tmp_path, monkeypatch)
-    counter = {"n": 0}
-    orig = openpyxl.load_workbook
-
-    def wrapper(*a, **k):
-        counter["n"] += 1
-        return orig(*a, **k)
-
-    monkeypatch.setattr(openpyxl, "load_workbook", wrapper)
-    be.repo().add_record(_new("SCO-ONCE"))
-    assert counter["n"] == 1                    # 重複檢查與寫入共用同一次載入
-
-
-def test_excel_missing_file_message(tmp_path):
-    repo = ExcelRecordRepository.for_file(str(tmp_path / "nope.xlsx"), "NEW")
-    with pytest.raises(StorageReadError) as ei:
-        repo.add_record(_new("SCO-X"))
-    assert "找不到 Excel 檔" in str(ei.value)
-
-
-def test_excel_external_change_is_conflict(tmp_path, monkeypatch):
-    """載入後檔案被外部修改(R3) → RecordConflictError，且標題沿用原文字。"""
-    be = _excel_backend(tmp_path, monkeypatch)
-    orig = xs.ExcelService.ensure_save_columns
-
-    def touch_after(self):
-        out = orig(self)
-        st = os.stat(be.path)
-        os.utime(be.path, (st.st_atime, st.st_mtime + 100))
-        return out
-
-    monkeypatch.setattr(xs.ExcelService, "ensure_save_columns", touch_after)
-    with pytest.raises(RecordConflictError) as ei:
-        be.repo().add_record(_new("SCO-R3"))
-    assert isinstance(ei.value, xs.ExcelSourceChangedError)
-    assert ei.value.title == "Excel 已被修改"
-
-
-# --------------------------------------------------------------------- #
 # 與實作無關
 # --------------------------------------------------------------------- #
 def test_exception_hierarchy():
-    assert issubclass(xs.ExcelLockedError, StorageLockedError)
-    assert issubclass(xs.ExcelSourceChangedError, RecordConflictError)
-    assert issubclass(xs.RecordRowMismatchError, RecordConflictError)
     assert issubclass(sq.RecordNotFoundError, RecordConflictError)
     for cls in (StorageLockedError, RecordConflictError,
                 DuplicateDocumentError, StorageReadError):

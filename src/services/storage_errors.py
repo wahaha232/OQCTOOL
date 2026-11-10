@@ -1,15 +1,15 @@
 """
 儲存層通用例外
 ==============
-與實際儲存方式(Excel / 之後的 SQLite)無關的例外階層，UI 只需捕捉這些通用例外。
+與實際儲存方式無關的例外階層(目前實作為內建 SQLite)，UI 只需捕捉這些通用例外。
 
   StorageError                 所有儲存層錯誤的共同基底
   ├─ StorageReadError          讀取/開啟資料來源失敗(新增/修改前的讀取階段)
   ├─ StorageLockedError        資料來源被鎖定或無法寫入
-  ├─ RecordConflictError       資料已被外部變動，無法安全寫入(UI 應重新載入)
+  ├─ RecordConflictError       紀錄已不存在或已變動，無法安全寫入(UI 應重新載入)
   └─ DuplicateDocumentError    出通單號重複(UI 詢問使用者是否仍要儲存)
 
-Excel 專屬例外(ExcelLockedError 等)繼承自上述類別，訊息文字維持不變。
+(2026/11：Excel 寫入相關的例外類別已隨 Excel 寫入功能一併移除。)
 """
 from __future__ import annotations
 
@@ -50,5 +50,5 @@ class BackupFailedError(StorageError):
     """寫入前的整檔備份失敗時拋出。
 
     備份是唯一的還原手段；備份失敗仍寫入會讓使用者以為有備份、實際沒有，
-    因此一律中止該次寫入。(第 3 天由 excel_service 移來，Excel／SQLite 共用。)
+    因此一律中止該次寫入。
     """

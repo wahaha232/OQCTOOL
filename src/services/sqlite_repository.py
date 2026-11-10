@@ -3,7 +3,7 @@ SqliteRecordRepository
 ======================
 以 Python 內建 sqlite3 實作的 RecordRepository(2026/11，DB 遷移第 2 天)。
 
-尚未接到畫面：UI 目前仍走 ExcelRecordRepository，第 4 天才切換。
+這是程式唯一的正式資料存放處(第 4 天起畫面全部改走這裡)。
 
 設計重點
 --------
@@ -269,7 +269,7 @@ def create_database(path: str) -> None:
 
 # ---------------------------------------------------------------------- #
 class SqliteRecordRepository(RecordRepository):
-    """SQLite 版資料存取(介面與 ExcelRecordRepository 相同)。"""
+    """SQLite 版資料存取(RecordRepository 的正式實作)。"""
 
     def __init__(self, db_path: str, backup_service=None):
         """backup_service：SqliteBackupService；有給時每次寫入前呼叫

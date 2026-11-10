@@ -215,31 +215,3 @@ class SettingsManager:
         else:
             self.data[key] = old
         return False
-
-    @staticmethod
-    def suggest_excel_path() -> list[str]:
-        """依常見位置尋找可能的 OQC Excel 檔，供初次選擇(不必 hard-code)。"""
-        candidates = []
-        cwd = os.getcwd()
-        base_dirs = [cwd]
-        home = os.path.expanduser("~")
-        base_dirs += [os.path.join(home, "Desktop"),
-                      os.path.join(home, "Downloads"),
-                      os.path.join(home, "Documents"),
-                      "C:\\OQC", "C:\\"]
-        seen = set()
-        for d in base_dirs:
-            if not d or not os.path.isdir(d):
-                continue
-            try:
-                for name in os.listdir(d):
-                    low = name.lower()
-                    if (("oqc" in low and name.endswith(".xlsx"))
-                            or name.startswith("OQC紀錄表")):
-                        p = os.path.join(d, name)
-                        if os.path.isfile(p) and os.path.abspath(p) not in seen:
-                            seen.add(os.path.abspath(p))
-                            candidates.append(p)
-            except OSError:
-                continue
-        return candidates

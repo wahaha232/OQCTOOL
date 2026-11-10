@@ -42,14 +42,12 @@ APP_EXE_NAME = "OQC紀錄表登打小幫手.exe"
 PORTABLE_DIR = "OQC攜帶版"
 
 DEFAULT_SETTINGS = {
-    "excel_file": "",
+    "db_file": "",                   # 空白 = exe 旁的 data\oqc_records.db
+    "excel_file": "",                # 只供「從 Excel 匯入」預帶來源
     "sheet_name": "NEW",
     "backup_dir": "",
     "keep_backups": 30,
     "theme": "light",
-    "auto_refresh_enabled": False,
-    "auto_refresh_secs": 60,
-    "auto_add_columns": True,
     "keyword_warning_enabled": True,
     "keyword_warnings": [],
 }
@@ -122,27 +120,34 @@ def build_portable(root: Path, exe: Path | None = None) -> Path:
 
 
 def _kill_running_app() -> None:
-    """關閉仍在執行的舊版 App，避免 PyInstaller 無法覆蓋被鎖住的 exe。
+    """關閉「從本專案 dist 資料夾執行」的 App，避免 PyInstaller 無法覆蓋被鎖住的 exe。
 
     為什麼需要：
     `--onefile` 的 exe 啟動時會先開一個 bootloader 行程，再解壓出子行程；
     若使用者測試後直接關視窗（或行程未完全結束），殘留行程會**鎖住
     dist\\...exe**，PyInstaller 接著就會噴
-    ``PermissionError: [WinError 5] os.remove(...)``，
-    使用者只看到「打包失敗」卻找不到原因（檔案總管也刪不掉）。
-    這裡在打包前主動清掉同名行程。
+    ``PermissionError: [WinError 5] os.remove(...)``。
+
+    修正(2026/11)：原本用 ``taskkill /IM 同名exe`` 會連使用者放在其他資料夾、
+    正在登打的正式版一起強制關閉(可能遺失輸入中的資料)。改為只結束
+    執行檔路徑位於本專案 dist\\ 底下的行程。
     """
     import subprocess
     import sys as _sys
 
     if _sys.platform != "win32":
         return
+    dist_dir = str((Path(__file__).resolve().parent.parent / "dist").resolve())
+    script = (
+        "$d = $env:OQC_DIST_DIR; "
+        "Get-Process | Where-Object { $_.Path -and "
+        "$_.Path.StartsWith($d, [System.StringComparison]::OrdinalIgnoreCase) } "
+        "| Stop-Process -Force -ErrorAction SilentlyContinue")
     try:
-        subprocess.run(
-            ["taskkill", "/F", "/IM", APP_EXE_NAME],
-            capture_output=True, text=True,
-            # 找不到行程時 taskkill 會回非 0，屬正常情況
-        )
+        import os as _os
+        env = dict(_os.environ, OQC_DIST_DIR=dist_dir + "\\")
+        subprocess.run(["powershell", "-NoProfile", "-Command", script],
+                       capture_output=True, text=True, env=env)
     except Exception:                              # noqa: BLE001 - 純盡力而為
         pass
 

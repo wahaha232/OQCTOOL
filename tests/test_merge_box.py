@@ -1,9 +1,9 @@
-"""併箱(合併一箱出貨)相關測試：箱數統計去重、Excel 讀寫、設定欄。
+"""併箱(合併一箱出貨)相關測試：箱數統計去重、資料庫讀寫、Excel 匯入讀取。
 
 - helpers.effective_box_count / effective_box_count_by_shipment
 - helpers.merged_box_conflict
 - StatisticsService.total_box_count / box_count_by_shipment
-- ExcelService 併箱欄 讀寫/自動補欄
+- 併箱代號：資料庫讀寫、舊 Excel 匯入讀取
 """
 import os
 import sys
@@ -76,45 +76,32 @@ HDRS = ["月份", "日期", "客戶名稱", "公司", "出通單號", "出口/�
         "報告類型(1紙本/2電子)", "數量", "箱數", "登錄時間", "併箱", "刪除註記"]
 
 
-def test_excel_merge_box_roundtrip(tmp_path):
+def test_db_merge_box_roundtrip(tmp_path):
+    """併箱代號存入資料庫後讀回不變(2026/11：原 Excel 讀寫測試改為資料庫)。"""
+    from src.services.sqlite_repository import SqliteRecordRepository
+    repo = SqliteRecordRepository.create(str(tmp_path / "m.db"))
+    repo.add_record(_rec("S-1", merged="9"))
+    hit = [r for r in repo.list_records() if r.document_number == "S-1"][0]
+    assert hit.merged_box == "9"
+
+
+def test_excel_merge_box_is_imported(tmp_path):
+    """舊 Excel 的「併箱」欄可被讀取(匯入用)。"""
     p = tmp_path / "m.xlsx"
     wb = openpyxl.Workbook()
     ws = wb.active
     ws.title = "NEW"
     for i, h in enumerate(HDRS, start=1):
         ws.cell(row=1, column=i).value = h
+    ws.append([10, dt.datetime(2026, 10, 1), "客戶A", "力禾", "S-1", "出口", 1,
+               100, 1, None, "9", None])
     wb.save(p)
     wb.close()
     svc = ExcelService(str(p), "NEW")
     svc.load()
-    svc.add_record(_rec("S-1", merged="9"))
-    svc.close()
-    svc2 = ExcelService(str(p), "NEW")
-    svc2.load()
-    hit = [r for r in svc2.read_all() if r.document_number == "S-1"][0]
+    hit = [r for r in svc.read_all() if r.document_number == "S-1"][0]
     assert hit.merged_box == "9"
-    svc2.close()
-
-
-def test_excel_ensure_merge_box_column_added_on_save(tmp_path):
-    p = tmp_path / "n.xlsx"
-    wb = openpyxl.Workbook()
-    ws = wb.active
-    ws.title = "NEW"
-    # 舊檔：無「併箱」欄
-    for i, h in enumerate(["月份", "日期", "客戶名稱", "公司", "出通單號",
-                           "出口/國內", "報告類型(1紙本/2電子)", "刪除註記"], start=1):
-        ws.cell(row=1, column=i).value = h
-    wb.save(p)
-    wb.close()
-    svc = ExcelService(str(p), "NEW")
-    svc.load()
-    assert svc.column_map.get("merged_box") is None
-    svc.add_record(_rec("S-2", merged="2"), ensure_columns=True)
     svc.close()
-    ws2 = openpyxl.load_workbook(p)["NEW"]
-    headers = [ws2.cell(row=1, column=c).value for c in range(1, ws2.max_column + 1)]
-    assert "併箱" in headers, headers
 
 
 # ---------------------------------------------------------------- N-2 / md#2
@@ -163,24 +150,3 @@ def test_box_display():
     assert helpers.box_display(0, "A") == "[併:A]"
 
 
-# ---------------------------------------------------------------- N-1
-def test_doc_at_row_ignores_deleted(tmp_path):
-    p = tmp_path / "del.xlsx"
-    _make_book_hdr(p)
-    svc = ExcelService(str(p), "NEW")
-    svc.load()
-    # 第 2 列標為軟刪除
-    dcol = svc.column_map.get("deleted")
-    svc.worksheet.cell(row=2, column=dcol).value = "DEL:2026/10/01"
-    assert svc._doc_at_row(2) == ""
-
-
-def _make_book_hdr(path):
-    wb = openpyxl.Workbook()
-    ws = wb.active
-    ws.title = "NEW"
-    for i, h in enumerate(HDRS, start=1):
-        ws.cell(row=1, column=i).value = h
-    ws.cell(row=2, column=5).value = "SCO-1"
-    wb.save(path)
-    wb.close()

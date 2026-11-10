@@ -1,6 +1,7 @@
 """
-ExcelService 整合測試(使用記憶體→臨時檔)。
-驗證：讀取 header對應、空白月/日沿用、新增/修改/刪除、報告類型轉換、備份。
+ExcelService(唯讀解析，供匯入用)整合測試(使用臨時檔)。
+驗證：讀取 header 對應、空白月/日沿用、報告類型轉換。
+(2026/11 第 5 天：新增/修改/刪除 Excel 的測試隨寫入功能刪除。)
 不會動到任何正式 Excel。
 """
 import os
@@ -56,48 +57,11 @@ def test_read_forwardfill_and_mapping():
     assert recs[0].report_type == "紙本"
     assert recs[1].report_type == "電子"
     assert recs[2].report_type == "紙本＋電子"
-    # 匯出單號與客戶清單
-    assert set(svc.all_document_numbers()) >= {"SCO-221-26A0001", "220-26N4A0260"}
-    assert "晶睿" in svc.all_customers()
+    # 單號與客戶清單(2026/11：改由解析結果取得)
+    assert {r.document_number for r in recs} >= {"SCO-221-26A0001", "220-26N4A0260"}
+    assert "晶睿" in [r.customer for r in recs]
     svc.close()
     # cleanup temp
-    _safe_remove(tmp)
-
-
-def test_add_edit_delete():
-    tmp = os.path.join(tempfile.gettempdir(), "_oqc_svc_rw.xlsx")
-    _make_sample(tmp)
-    from src.services.excel_service import ExcelService
-    from src.models.oqc_record import OQCRecord
-
-    svc = ExcelService(tmp, sheet_name="NEW")
-    svc.load()
-    before = len(svc.read_all())
-    print("BACKUP DIR:", svc.backup_dir if hasattr(svc, 'backup_dir') else 'n/a')
-
-    # 新增
-    rec = OQCRecord(month=9, date=datetime(2026, 9, 9), customer="新客戶",
-                    company="通盛", document_number="TON-221-26F8A0030",
-                    shipment_type="出口", report_type="紙本")
-    row = svc.add_record(rec)
-    after = len(svc.read_all())
-    assert after == before + 1
-    found = svc.find_by_document("TON-221-26F8A0030")
-    assert found is not None and found.customer == "新客戶" and found.company == "通盛"
-
-    # 修改公司(編輯既有列, 直更值)
-    found2 = svc.find_by_document("SCO-221-26A0001")
-    assert found2 is not None
-    found2.shipment_type = "國內"
-    svc.update_record(found2.excel_row, found2)
-    chk = svc.find_by_document("SCO-221-26A0001")
-    assert chk.shipment_type == "國內"
-
-    # 刪除
-    drow = svc.find_by_document("TON-221-26F8A0030").excel_row
-    svc.delete_record(drow)
-    assert svc.find_by_document("TON-221-26F8A0030") is None
-    svc.close()
     _safe_remove(tmp)
 
 

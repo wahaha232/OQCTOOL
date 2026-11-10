@@ -1,7 +1,10 @@
 """改善報告修正項的回歸測試（純邏輯／服務，無 GUI）。
 
-涵蓋：#8 數量含單位、#2 備份清理依檔名時間戳、#5/#7 軟刪除列、
-#11 缺必要欄位、#14b 單號欄快掃。
+涵蓋：#8 數量含單位、#2 備份清理依檔名時間戳、#7 軟刪除列日期沿用、
+#21 報告類型儲存值、#22 公司前綴。
+(2026/11 第 5 天：Excel 寫入專屬的 #3 備份失敗、#4 mtime、#11 缺欄、#14b 單號快掃、
+#26 刪除身分檢查已隨 Excel 寫入功能刪除；資料庫版對應測試見 test_db_backup /
+test_record_repository。)
 """
 import os
 import sys
@@ -11,13 +14,8 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import openpyxl                                        # noqa: E402
 
-from src.models.oqc_record import OQCRecord            # noqa: E402
-from src.services import excel_service as xs           # noqa: E402
 from src.services.backup_service import BackupService  # noqa: E402
-from src.services.excel_service import (ExcelService,  # noqa: E402
-                                        BackupFailedError,
-                                        ExcelSourceChangedError,
-                                        MissingColumnError)
+from src.services.excel_service import ExcelService    # noqa: E402
 from src.utils import helpers                          # noqa: E402
 
 
@@ -68,39 +66,6 @@ HDRS = ["月份", "日期", "客戶名稱", "公司", "出通單號", "出口/�
         "報告類型(1紙本/2電子)", "數量", "箱數", "登錄時間", "刪除註記"]
 
 
-# ---------------------------------------------------------------- #5 / #14b
-def test_all_document_numbers_skips_deleted(tmp_path):
-    p = tmp_path / "a.xlsx"
-    _make_book(p, HDRS, [
-        [10, dt.datetime(2026, 10, 1), "A", "力禾", "SCO-1", "出口", "1", 1, 1, None, None],
-        [10, dt.datetime(2026, 10, 1), "B", "力禾", "SCO-2", "出口", "1", 1, 1, None, "DEL:2026/10/01"],
-        [10, dt.datetime(2026, 10, 1), "C", "力禾", "SCO-3", "出口", "1", 1, 1, None, None],
-    ])
-    svc = ExcelService(str(p), "NEW")
-    svc.load()
-    docs = svc.all_document_numbers()
-    assert docs == ["SCO-1", "SCO-3"], docs
-    # 軟刪除列不再被視為同單號重複
-    assert svc._rows_with_document("SCO-2") == []
-    svc.close()
-
-
-# ---------------------------------------------------------------- #11
-def test_missing_required_column_blocks_write(tmp_path):
-    p = tmp_path / "b.xlsx"
-    # 只有「出通單號」，缺「日期」「客戶名稱」
-    _make_book(p, ["月份", "出通單號"], [[10, "SCO-1"]])
-    svc = ExcelService(str(p), "NEW")
-    svc.load()
-    try:
-        svc._prepare_write()
-        assert False, "應拋 MissingColumnError"
-    except MissingColumnError as exc:
-        assert "日期" in str(exc) and "客戶名稱" in str(exc), str(exc)
-    finally:
-        svc.close()
-
-
 # ---------------------------------------------------------------- #7
 def test_forward_fill_across_deleted_row(tmp_path):
     p = tmp_path / "c.xlsx"
@@ -116,48 +81,6 @@ def test_forward_fill_across_deleted_row(tmp_path):
     recs = {r.document_number: r for r in svc.read_all()}
     assert recs["SCO-3"].date == dt.datetime(2026, 10, 5), recs["SCO-3"].date
     svc.close()
-
-
-def _rec():
-    return OQCRecord(month=10, date=dt.datetime(2026, 10, 2), customer="Z",
-                     company="力禾", document_number="SCO-NEW", shipment_type="出口",
-                     report_type="紙本", quantity=5, box_count=2)
-
-
-# ---------------------------------------------------------------- #3
-def test_backup_failure_aborts_write(tmp_path, monkeypatch):
-    p = tmp_path / "d.xlsx"
-    _make_book(p, HDRS, [
-        [10, dt.datetime(2026, 10, 1), "A", "力禾", "SCO-1", "出口", "1", 1, 1, None, None]])
-    svc = ExcelService(str(p), "NEW")
-    svc.load()
-    monkeypatch.setattr(xs.BackupService, "create_backup", lambda self: None)
-    try:
-        svc.add_record(_rec())
-        assert False, "備份失敗應拋 BackupFailedError"
-    except BackupFailedError:
-        pass
-    finally:
-        svc.close()
-    ws = openpyxl.load_workbook(p)["NEW"]
-    assert ws.max_row == 2, "備份失敗時不得寫入新列"
-
-
-# ---------------------------------------------------------------- #4
-def test_missing_mtime_aborts_write(tmp_path):
-    p = tmp_path / "e.xlsx"
-    _make_book(p, HDRS, [
-        [10, dt.datetime(2026, 10, 1), "A", "力禾", "SCO-1", "出口", "1", 1, 1, None, None]])
-    svc = ExcelService(str(p), "NEW")
-    svc.load()
-    svc.loaded_mtime = None            # 模擬無法取得基準時間
-    try:
-        svc.add_record(_rec())
-        assert False, "mtime 缺失應拋 ExcelSourceChangedError"
-    except ExcelSourceChangedError:
-        pass
-    finally:
-        svc.close()
 
 
 # ---------------------------------------------------------------- #21
@@ -179,19 +102,3 @@ def test_company_prefix_exact_match():
     assert cd.analyze("TONY-1").status == "unknown"
 
 
-# ---------------------------------------------------------------- #26
-def test_delete_record_identity(tmp_path):
-    from src.services.excel_service import RecordRowMismatchError
-    p = tmp_path / "f.xlsx"
-    _make_book(p, HDRS, [
-        [10, dt.datetime(2026, 10, 1), "A", "力禾", "SCO-1", "出口", "1", 1, 1, None, None]])
-    svc = ExcelService(str(p), "NEW")
-    svc.load()
-    try:
-        svc.delete_record(2, "WRONG-DOC")
-        assert False, "單號不符應拋 RecordRowMismatchError"
-    except RecordRowMismatchError:
-        pass
-    svc.delete_record(2, "SCO-1")              # 身分相符 → 清空該列
-    assert svc.find_by_document("SCO-1") is None
-    svc.close()

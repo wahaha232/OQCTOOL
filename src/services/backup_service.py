@@ -2,7 +2,8 @@
 BackupService
 ============
 自動備份(提示詞 §36、§四十九、§59)。
-新增/修改/刪除(即每次「寫入主 Excel」)前將整支主檔複製一份至 backup/ 。
+BackupService：整檔複製備份(目前用於「從 Excel 匯入」前備份來源 Excel)。
+SqliteBackupService：資料庫備份(寫入前自動備份、設定頁「立即備份」)。
 
 保留策略：keep=0 (KEEP_BACKUPS_FOREVER) = 每個版本都獨立累積、永不刪除；keep>0 =
 保留最近 keep 份、超出刪除最舊。程式內寫入時採「呼叫端傳入的 keep」，

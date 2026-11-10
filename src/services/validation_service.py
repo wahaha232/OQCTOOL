@@ -123,6 +123,6 @@ def validate_for_save(record: OQCRecord,
     if doc and existing_document_numbers:
         dups = [d for d in existing_document_numbers if helpers.clean_text(d, upper=True) == doc]
         if dups:
-            result.warnings.append(f"出通單號 {doc} 已存在 Excel 中，請確認是否重複登打")
+            result.warnings.append(f"出通單號 {doc} 已存在紀錄中，請確認是否重複登打")
 
     return result

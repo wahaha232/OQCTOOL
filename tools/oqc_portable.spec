@@ -9,8 +9,11 @@ QtPdf(PDF 圖片外掛)、QtNetwork(TLS 外掛) 與 20MB 的軟體 OpenGL。
   1. 打包改用專案內乾淨的 .venv(make_portable.py 會自動選用)。
   2. 在此排除用不到的模組、Qt DLL、外掛與翻譯檔。
 
-⚠ Pillow 不可排除：openpyxl 需要 Pillow 才能在存檔時保留 Excel 內的圖片
-  (實際使用的 OQC Excel 內含圖片)。只排除用不到的 AVIF 外掛。
+Pillow(2026/11 v1.8.0 起排除)：
+  以前程式會「存回」使用者的 Excel，openpyxl 需要 Pillow 才能保留檔案內的圖片，
+  所以不能排除。改用內建資料庫後，程式只會「讀取」舊 Excel(匯入)與「產生新的」
+  匯出檔(不含圖片)，不再存回任何既有 Excel。已用正式 Excel 的複本實測：
+  有／無 Pillow 時匯入筆數、逐筆核對、匯出筆數完全相同且無警告，因此整個排除。
 """
 import os
 
@@ -18,7 +21,7 @@ ROOT = os.path.abspath(os.path.join(SPECPATH, ".."))
 
 EXCLUDE_MODULES = [
     "numpy", "lxml", "tkinter",
-    "PIL._avif", "PIL.AvifImagePlugin", "PIL.ImageTk",
+    "PIL",                                   # 不再存回 Excel，不需要 Pillow
     "PySide6.QtNetwork", "PySide6.QtQml", "PySide6.QtQuick",
     "PySide6.QtPdf", "PySide6.QtSvg", "PySide6.QtOpenGL",
 ]

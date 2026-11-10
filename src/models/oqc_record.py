@@ -8,16 +8,16 @@ OQCRecord Model
       quantity:int, box_count:int
 
 新增(2026/09)：quantity(數量)、box_count(箱數)
-  - 供首頁統計與快速登打使用；Excel 若無對應欄位則不寫入(相容舊檔)。
+  - 供首頁統計與快速登打使用；舊 Excel 沒有對應欄位時匯入為 0。
   - 讀取時空白 → 0；寫入時 0 視為空白不留值。
 
 新增(2026/10)：created_at(登錄時間)、created_at_text(原始文字)
   - 「登錄時間」= 使用者按下儲存的那一刻(datetime.now())。
   - created_at_text 保留使用者在編輯對話框手動輸入的原文(顯示優先)。
-  - Excel 若無對應欄位則不寫入、讀取為 None(完全相容舊檔)。
+  - 舊 Excel 沒有對應欄位時匯入為 None(完全相容舊檔)。
 
 注意：company 不由 UI 直接輸入，改由 CompanyDetector 依 document_number 產生。
-本 Model 純粹為資料容器，不負責判別或寫入 Excel。
+本 Model 純粹為資料容器，不負責判別或儲存(儲存見 RecordRepository)。
 """
 from __future__ import annotations
 
@@ -41,12 +41,12 @@ class OQCRecord:
     created_at: datetime | None = None      # 登錄時間(程式自動記錄)
     created_at_text: str = ""               # 登錄時間原始文字(手動編輯時)
 
-    # 內部輔助：記錄此筆在 Excel 中的(列號、原 company)，供「編輯既有資料」比對用。
-    # 不會寫入 Excel。
+    # 內部輔助：excel_row = 從 Excel 匯入時的來源列號(匯入核對用)；
+    # legacy_company = 原 company，供「編輯既有資料」比對用。
     excel_row: int | None = None
     legacy_company: str = field(default="", repr=False)
     # 紀錄編號(2026/11，DB 遷移)：儲存層用來識別「哪一筆」的編號。
-    # Excel 實作中等於 excel_row；之後改 SQLite 時為資料表主鍵。
+    # 內建資料庫(SQLite)的資料表主鍵。
     record_id: int | None = None
 
     def __post_init__(self):

@@ -3,11 +3,11 @@
 涵蓋：
   TASK 1  RecordsPage 數量/箱數欄以真實數值排序(顯示格式不變)
   TASK 2  備份保留政策 UI 文案與 BackupService 保留行為一致
-  TASK 3  編輯路徑使用 ensure_save_columns()，缺必要欄位時可正確補齊
+  TASK 3  (2026/11 刪除：Excel 補欄功能已移除)
   TASK 4  refresh_all_pages() 不再靜默吞例外，仍會留下錯誤紀錄
-  TASK 5  AppContext.reload() 於 load/read_all 例外時仍會 close()
+  TASK 5  AppContext.reload() 失敗語意(資料庫版)
 
-全程使用 temporary Excel / settings，不觸碰正式資料。
+全程使用暫存資料庫 / settings，不觸碰正式資料。
 """
 import os
 import sys
@@ -24,8 +24,6 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from src.models.oqc_record import OQCRecord                       # noqa: E402
 from src.services.backup_service import BackupService             # noqa: E402
-from src.services.excel_service import (CREATED_AT_HEADER,        # noqa: E402
-                                        ExcelService)
 from src.utils.settings_manager import SettingsManager             # noqa: E402
 
 
@@ -142,70 +140,8 @@ def test_backup_note_reflects_retention(qapp, tmp_path):
 
 
 # --------------------------------------------------------------------- #
-# TASK 3 — 編輯路徑補齊必要欄位
+# TASK 3 — (2026/11 刪除)編輯路徑補齊 Excel 欄位：Excel 寫入功能已移除
 # --------------------------------------------------------------------- #
-_EDIT_HEADERS = ["月份", "日期", "客戶名稱", "公司", "出通單號", "出口/國內",
-                 "報告類型(1紙本/2電子)"]
-
-
-def _make_book_without_optional(path: str):
-    import openpyxl
-    wb = openpyxl.Workbook()
-    ws = wb.active
-    ws.title = "NEW"
-    ws.append(_EDIT_HEADERS)
-    ws.append([9, datetime(2026, 9, 8), "晶睿", "力禾", "SCO-EDIT-001", "出口", "1"])
-    wb.save(path)
-    wb.close()
-
-
-def test_ensure_optional_columns_does_not_add_created_at(tmp_path):
-    """確認 Review 的差異成立：ensure_optional_columns() 不會補「登錄時間」。"""
-    path = str(tmp_path / "old.xlsx")
-    _make_book_without_optional(path)
-    svc = ExcelService(path, "NEW")
-    svc.load()
-    added = svc.ensure_optional_columns()
-    assert "數量" in added and "箱數" in added
-    assert CREATED_AT_HEADER not in added
-    assert not svc.column_map.get("created_at")
-    svc.close()
-
-
-def test_edit_path_creates_required_columns_and_preserves_values(tmp_path):
-    path = str(tmp_path / "old.xlsx")
-    _make_book_without_optional(path)
-
-    svc = ExcelService(path, "NEW")
-    svc.load()
-    original = svc.read_all()[0]
-    assert not svc.column_map.get("created_at")     # 舊檔沒有登錄時間欄
-
-    # 模擬編輯路徑：ensure_save_columns() → update_record()
-    added = svc.ensure_save_columns()
-    assert "數量" in added and "箱數" in added
-    assert CREATED_AT_HEADER in added
-    assert svc.column_map.get("created_at")
-
-    stamp = datetime(2026, 10, 8, 9, 41, 23)
-    newrec = OQCRecord(
-        month=9, date=datetime(2026, 9, 8), customer="晶睿", company="力禾",
-        document_number="SCO-EDIT-001", shipment_type="出口", report_type="紙本",
-        quantity=1234, box_count=7,
-        excel_row=original.excel_row, legacy_company="力禾")
-    newrec.created_at = stamp
-    svc.update_record(newrec.excel_row, newrec, expected_doc="SCO-EDIT-001")
-    svc.close()
-
-    check = ExcelService(path, "NEW")
-    check.load()
-    rec = check.find_by_document("SCO-EDIT-001")
-    assert rec is not None
-    assert rec.quantity == 1234          # 數量未被破壞
-    assert rec.box_count == 7            # 箱數未被破壞
-    assert rec.created_at is not None    # 登錄時間已正確建立並寫入
-    assert rec.display_created_at.startswith("2026/10/08")
-    check.close()
 
 
 # --------------------------------------------------------------------- #

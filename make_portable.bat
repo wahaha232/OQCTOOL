@@ -57,7 +57,7 @@ if errorlevel 1 (
 echo.
 echo Done. Portable folder is ready under dist\.
 echo Copy the whole portable folder to a USB stick or another PC,
-echo then double-click the exe. On first launch open [Settings]
-echo and pick your OQC Excel file.
+echo then double-click the exe. On first launch choose
+echo "Import from Excel" (or create an empty database) in [Settings].
 pause
 endlocal
