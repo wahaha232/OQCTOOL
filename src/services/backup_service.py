@@ -16,7 +16,9 @@ from __future__ import annotations
 import os
 import re
 import shutil
-from datetime import datetime
+import sqlite3
+from datetime import datetime, timedelta
+from pathlib import Path
 
 from src.utils.logger import get_logger
 
@@ -50,7 +52,14 @@ class BackupService:
         if keep is None:
             keep = settings_keep_backups()
         self.keep = max(0, int(keep))
+        # 備份檔名的基底(stem/ext)；子類別可改(例：資料庫備份用 xxx_backup)
+        stem, ext = os.path.splitext(os.path.basename(source_path))
+        self._name_stem, self._name_ext = self._backup_stem(stem), ext
         os.makedirs(self.backup_dir, exist_ok=True)
+
+    @staticmethod
+    def _backup_stem(stem: str) -> str:
+        return stem
 
     @staticmethod
     def _default_backup_dir(source_path: str) -> str:
@@ -58,13 +67,18 @@ class BackupService:
         base = os.path.dirname(os.path.abspath(source_path))
         return os.path.join(base, "backup")
 
-    def create_backup(self) -> str | None:
-        """建立一份獨立的整檔備份；永不覆寫既有備份。失敗回 None(記 log)。"""
+    def create_backup(self, label: str | None = None) -> str | None:
+        """建立一份獨立的整檔備份；永不覆寫既有備份。失敗回 None(記 log)。
+
+        label：給特殊時機的備份(例 before_import)。檔名變成
+        {stem}_{label}_{時間}{ext}，不符合輪替樣式 → 不計入保留份數、永不自動刪除。
+        """
         if not os.path.exists(self.source_path):
             log.warning("備份來源不存在: %s", self.source_path)
             return None
-        name = os.path.basename(self.source_path)
-        stem, ext = os.path.splitext(name)
+        stem, ext = self._name_stem, self._name_ext
+        if label:
+            stem = f"{stem}_{label}"
         stamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")[:-3]
         # 確保該秒/毫秒內重複寫入不致互相覆寫：撞名就自動加後綴 .2/.3/...
         target = os.path.join(self.backup_dir, f"{stem}_{stamp}{ext}")
@@ -74,21 +88,24 @@ class BackupService:
                 self.backup_dir, f"{stem}_{stamp}_{suffix}{ext}")
             suffix += 1
         try:
-            shutil.copy2(self.source_path, target)
+            self._copy_to(target)
         except Exception as exc:            # pragma: no cover - 依賴環境
             log.error("備份失敗 %s -> %s: %s", self.source_path, target, exc)
             return None
         log.info("已建立備份: %s", target)
-        if self.keep > 0:                   # keep=0：永不刪除，全部保留
+        if self.keep > 0 and not label:     # keep=0：永不刪除，全部保留
             self._prune_old_backups()
         return target
+
+    def _copy_to(self, target: str) -> None:
+        shutil.copy2(self.source_path, target)
 
     def _prune_old_backups(self):
         """只在 self.keep>0 時保留最近 self.keep 份同基底檔之備份，超出刪最舊。"""
         if self.keep <= 0:
             return                            # keep=0：永不刪除
         source_base = os.path.basename(self.source_path)
-        pattern = self._backup_name_pattern(source_base)
+        pattern = self._backup_name_pattern(self._name_stem + self._name_ext)
         try:
             candidates = []
             for entry in os.scandir(self.backup_dir):
@@ -141,3 +158,90 @@ class BackupService:
             rf"^{re.escape(stem)}_(\d{{8}})_(\d{{6}})_(\d{{3}})(?:_(\d+))?"
             rf"{re.escape(ext)}$")
 
+
+
+    def list_backups(self) -> list[str]:
+        """目前備份資料夾內、符合輪替樣式的備份檔(由舊到新)。"""
+        pattern = self._backup_name_pattern(self._name_stem + self._name_ext)
+        found = []
+        try:
+            for entry in os.scandir(self.backup_dir):
+                m = pattern.match(entry.name) if entry.is_file() else None
+                if m:
+                    found.append((self._sort_key(m.groups()), entry.path))
+        except OSError:
+            return []
+        return [p for _, p in sorted(found)]
+
+
+# ---------------------------------------------------------------------- #
+# SQLite 資料庫備份(DB 遷移第 3 天)
+# ---------------------------------------------------------------------- #
+# 寫入前自動備份的最短間隔：最新一份輪替備份比這個還新就不再備份。
+DEFAULT_DB_BACKUP_INTERVAL_MINUTES = 30
+
+
+class SqliteBackupService(BackupService):
+    """用 sqlite3 的 backup API 備份資料庫(不直接複製正在使用的 .db 檔)。
+
+    - 檔名：{資料庫檔名}_backup_{YYYYMMDD}_{HHMMSS}_{毫秒}.db
+      (例 oqc_records_backup_20261110_093000_123.db)，預設放資料庫同層的 backup 資料夾。
+    - 保留份數與輪替規則沿用 BackupService(keep=None → settings.keep_backups；
+      0 = 永不刪除；>0 = 只留最近 keep 份)。
+    - 先寫到 .partial 暫存檔、通過 quick_check 後才改成正式檔名；失敗不留半成品。
+    - backup_if_due()：給「寫入前自動備份」用，距離最新一份備份未滿
+      interval_minutes 就略過，避免每存一筆就產生一個備份檔。
+    """
+
+    def __init__(self, db_path: str, backup_dir: str | None = None,
+                 keep: int | None = None,
+                 interval_minutes: int = DEFAULT_DB_BACKUP_INTERVAL_MINUTES):
+        super().__init__(db_path, backup_dir, keep)
+        self.interval_minutes = max(0, int(interval_minutes))
+
+    @staticmethod
+    def _backup_stem(stem: str) -> str:
+        return f"{stem}_backup"
+
+    def _copy_to(self, target: str) -> None:
+        partial = target + ".partial"
+        src_uri = Path(os.path.abspath(self.source_path)).as_uri() + "?mode=ro"
+        src = sqlite3.connect(src_uri, uri=True, timeout=10)
+        try:
+            dst = sqlite3.connect(partial)
+            try:
+                src.backup(dst)
+                ok = dst.execute("PRAGMA quick_check").fetchone()[0]
+            finally:
+                dst.close()
+        finally:
+            src.close()
+        if str(ok).lower() != "ok":
+            os.remove(partial)
+            raise sqlite3.DatabaseError(f"備份檔檢查未通過：{ok}")
+        os.replace(partial, target)
+
+    def latest_backup_time(self) -> datetime | None:
+        files = self.list_backups()
+        if not files:
+            return None
+        m = self._backup_name_pattern(self._name_stem + self._name_ext).match(
+            os.path.basename(files[-1]))
+        try:
+            return datetime.strptime(m.group(1) + m.group(2), "%Y%m%d%H%M%S")
+        except (AttributeError, ValueError):     # pragma: no cover - 防禦性
+            return None
+
+    def is_backup_due(self, now: datetime | None = None) -> bool:
+        last = self.latest_backup_time()
+        if last is None:
+            return True
+        now = now or datetime.now()
+        # 時鐘被往回調(最新備份在「未來」)時也視為需要備份
+        return last > now or now - last >= timedelta(minutes=self.interval_minutes)
+
+    def backup_if_due(self, now: datetime | None = None) -> tuple[bool, str | None]:
+        """需要時建立備份。回傳(是否需要備份, 備份路徑或 None=失敗)。"""
+        if not self.is_backup_due(now):
+            return False, None
+        return True, self.create_backup()

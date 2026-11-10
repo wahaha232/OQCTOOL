@@ -32,7 +32,8 @@ from datetime import date, datetime, timedelta
 
 from src.models.oqc_record import OQCRecord
 from src.services.record_repository import RecordRepository, duplicate_message
-from src.services.storage_errors import (DuplicateDocumentError,
+from src.services.storage_errors import (BackupFailedError,
+                                         DuplicateDocumentError,
                                          RecordConflictError, StorageError,
                                          StorageLockedError, StorageReadError)
 from src.utils import helpers
@@ -270,8 +271,12 @@ def create_database(path: str) -> None:
 class SqliteRecordRepository(RecordRepository):
     """SQLite 版資料存取(介面與 ExcelRecordRepository 相同)。"""
 
-    def __init__(self, db_path: str):
+    def __init__(self, db_path: str, backup_service=None):
+        """backup_service：SqliteBackupService；有給時每次寫入前呼叫
+        backup_if_due()(距上次備份未滿間隔就略過)，需要備份卻失敗 → 中止寫入。
+        不給(預設)＝不自動備份(測試、匯入工具內部使用)。"""
         self.db_path = db_path
+        self.backup_service = backup_service
 
     @classmethod
     def create(cls, db_path: str) -> "SqliteRecordRepository":
@@ -317,8 +322,18 @@ class SqliteRecordRepository(RecordRepository):
                 raise _locked_error(self.db_path) from exc
             raise
 
+    def _backup_before_write(self) -> None:
+        if self.backup_service is None or not os.path.exists(self.db_path):
+            return
+        due, path = self.backup_service.backup_if_due()
+        if due and path is None:
+            raise BackupFailedError(
+                "無法建立資料庫備份（備份目錄可能不可寫或空間不足），"
+                "為避免無法還原，已中止本次寫入。")
+
     def _run_write(self, work) -> object:
         """在單一交易內執行 work(conn)；任何例外整筆回滾。"""
+        self._backup_before_write()
         conn = self._open_for_write()
         try:
             self._begin(conn)

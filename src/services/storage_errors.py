@@ -44,3 +44,11 @@ class DuplicateDocumentError(StorageError):
     def __init__(self, message: str, document_number: str = ""):
         super().__init__(message)
         self.document_number = document_number
+
+
+class BackupFailedError(StorageError):
+    """寫入前的整檔備份失敗時拋出。
+
+    備份是唯一的還原手段；備份失敗仍寫入會讓使用者以為有備份、實際沒有，
+    因此一律中止該次寫入。(第 3 天由 excel_service 移來，Excel／SQLite 共用。)
+    """

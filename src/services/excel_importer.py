@@ -15,6 +15,8 @@ Excel → SQLite 匯入(2026/11，DB 遷移第 2 天)
   - 出口/國內空白：原樣保留空白(不標記)。
   - 報告類型非預期值：原文存 report_type_raw，report_type 留空，標記 report_type_unexpected。
   - 單號空白：標記 doc_blank；無前綴單號且公司不在清單：標記 company_not_in_list。
+  - 數量/箱數為文字：照畫面相同規則轉數字，標記 quantity_text／box_text；
+    轉不出數字(以 0 匯入)標記 quantity_unparsed／box_unparsed。(第 3 天新增)
   - 只匯入設定的工作表。
 
 匯入在單一交易內完成；任何錯誤整筆回滾並刪除這次新建的資料庫檔。
@@ -52,6 +54,10 @@ FLAG_LABELS = {
     "company_not_in_list": "無前綴單號且公司別不在清單",
     "report_type_unexpected": "報告類型為非預期文字(原文另存)",
     "deleted_date_unparsed": "刪除註記日期無法解析",
+    "quantity_text": "數量原為文字(已轉成數字)",
+    "quantity_unparsed": "數量為無法辨識的文字(以 0 匯入)",
+    "box_text": "箱數原為文字(已轉成數字)",
+    "box_unparsed": "箱數為無法辨識的文字(以 0 匯入)",
 }
 
 REPORT_OK_TEXT = {"", "紙本", "電子", "紙本＋電子", "紙本+電子"}
@@ -128,6 +134,11 @@ def build_flags(row: ParsedRow) -> tuple[list[str], str]:
         flags.append("report_type_unexpected")
     if row.deleted and _parse_deleted_at(raw.get("deleted_mark")) is None:
         flags.append("deleted_date_unparsed")
+    for key, value, prefix in (("quantity", rec.quantity, "quantity"),
+                               ("box_count", rec.box_count, "box")):
+        cell = raw.get(key)
+        if isinstance(cell, str) and cell.strip():
+            flags.append(f"{prefix}_text" if value else f"{prefix}_unparsed")
     return flags, report_raw
 
 
@@ -161,8 +172,12 @@ def read_excel_rows(xlsx_path: str, sheet_name: str | None) -> tuple[list[Parsed
             pass
 
 
-def import_excel(xlsx_path: str, sheet_name: str | None, db_path: str) -> ImportResult:
-    """把 Excel 匯入到「新的」SQLite 檔(檔案已存在則拒絕，避免覆蓋)。"""
+def import_excel(xlsx_path: str, sheet_name: str | None, db_path: str,
+                 progress=None) -> ImportResult:
+    """把 Excel 匯入到「新的」SQLite 檔(檔案已存在則拒絕，避免覆蓋)。
+
+    progress：可選的 callback(已處理筆數, 總筆數)。
+    """
     if os.path.exists(db_path):
         raise ExcelImportError(f"資料庫檔已存在，為避免覆蓋已中止：{db_path}")
     rows, actual_sheet = read_excel_rows(xlsx_path, sheet_name)
@@ -204,6 +219,9 @@ def import_excel(xlsx_path: str, sheet_name: str | None, db_path: str) -> Import
             else:
                 result.active_rows += 1
             result.flag_counts.update(flags)
+            if progress is not None and (result.total_rows % 100 == 0
+                                         or result.total_rows == len(rows)):
+                progress(result.total_rows, len(rows))
         conn.execute("COMMIT")
     except Exception as exc:
         if conn is not None:
@@ -249,6 +267,8 @@ class VerifyResult:
     diffs: Counter = field(default_factory=Counter)
     # 依使用者決定而刻意不同的地方(例：報告類型原文另存) → 筆數
     expected_diffs: Counter = field(default_factory=Counter)
+    # 非預期差異明細：(Excel 列號, 差異類型)，供核對報告列出(不含資料內容)
+    diff_rows: list = field(default_factory=list)
 
     @property
     def ok(self) -> bool:
@@ -292,11 +312,14 @@ def compare_record(excel: OQCRecord, db: OQCRecord, report_raw: str,
             result.expected_diffs["報告類型原文另存"] += 1
         else:
             result.diffs["report_type"] += 1
+            result.diff_rows.append((excel.excel_row, "report_type"))
     elif ex_rep != db_rep:
         result.diffs["report_type"] += 1
+        result.diff_rows.append((excel.excel_row, "report_type"))
     for name, (a, b) in pairs.items():
         if a != b:
             result.diffs[name] += 1
+            result.diff_rows.append((excel.excel_row, name))
     if excel.date is not None and (excel.date.hour or excel.date.minute
                                    or excel.date.second):
         result.expected_diffs["日期時間部分捨棄"] += 1
@@ -341,6 +364,7 @@ def verify_import(xlsx_path: str, sheet_name: str | None,
         db = by_row.get(ex.excel_row)
         if db is None:
             result.diffs["資料庫缺少此列"] += 1
+            result.diff_rows.append((ex.excel_row, "資料庫缺少此列"))
             continue
         compare_record(ex, db, meta[db.record_id]["report_type_raw"], result)
         result.rows_compared += 1
@@ -349,12 +373,14 @@ def verify_import(xlsx_path: str, sheet_name: str | None,
     extra = set(by_row) - {r.excel_row for r in excel_active}
     if extra:
         result.diffs["資料庫多出此列"] += len(extra)
+        result.diff_rows.extend((r, "資料庫多出此列") for r in sorted(extra))
 
     del_by_row = {r["source_excel_row"]: r for r in deleted_rows}
     for ex in excel_deleted:
         row = del_by_row.get(ex.excel_row)
         if row is None:
             result.diffs["資料庫缺少已刪除列"] += 1
+            result.diff_rows.append((ex.excel_row, "資料庫缺少已刪除列"))
             continue
         compare_record(ex, sq.row_to_record(row), row["report_type_raw"], result)
         result.rows_compared += 1

@@ -23,7 +23,8 @@ import openpyxl
 
 from src.models.oqc_record import OQCRecord
 from src.services.backup_service import BackupService
-from src.services.storage_errors import (RecordConflictError, StorageError,
+from src.services.storage_errors import (BackupFailedError,  # noqa: F401 (舊匯入路徑相容)
+                                         RecordConflictError, StorageError,
                                          StorageLockedError)
 from src.utils import helpers
 from src.utils.logger import get_logger
@@ -88,14 +89,6 @@ class ExcelSourceChangedError(RecordConflictError):
     """
 
     title = "Excel 已被修改"
-
-
-class BackupFailedError(StorageError):
-    """寫入前的整檔備份失敗時拋出。
-
-    備份是唯一的還原手段；備份失敗仍寫入會讓使用者以為有備份、實際沒有，
-    因此一律中止該次寫入。
-    """
 
 
 class MissingColumnError(StorageError):
@@ -274,7 +267,7 @@ class ExcelService:
 
         回傳 ParsedRow 清單；include_deleted=False 時不含軟刪除列。
         軟刪除列也會照同一規則解析(日期/月份沿用)，供匯入保留刪除狀態。
-        ParsedRow.raw 保留原始儲存格值(月份/日期/報告類型/刪除註記)，供匯入標記。
+        ParsedRow.raw 保留原始儲存格值(月份/日期/報告類型/刪除註記/數量/箱數)，供匯入標記。
         """
         ws = self.worksheet
         if ws is None:
@@ -361,12 +354,12 @@ class ExcelService:
             rep = ws.cell(row=r, column=c_rep).value if c_rep else None
             if c_rep:
                 rec.report_type = helpers.report_value_to_text(rep)
+            qty_raw = ws.cell(row=r, column=c_qty).value if c_qty else None
+            box_raw = ws.cell(row=r, column=c_box).value if c_box else None
             if c_qty:
-                rec.quantity = helpers.to_int_number(
-                    ws.cell(row=r, column=c_qty).value)
+                rec.quantity = helpers.to_int_number(qty_raw)
             if c_box:
-                rec.box_count = helpers.to_int_number(
-                    ws.cell(row=r, column=c_box).value)
+                rec.box_count = helpers.to_int_number(box_raw)
             if c_mbox:
                 raw_mbox = ws.cell(row=r, column=c_mbox).value
                 rec.merged_box = ("" if raw_mbox in (None, "")
@@ -387,7 +380,8 @@ class ExcelService:
             records.append(ParsedRow(
                 record=rec, deleted=is_deleted,
                 raw={"month": month_raw, "date": date_val, "report_type": rep,
-                     "deleted_mark": mark_raw}))
+                     "deleted_mark": mark_raw, "quantity": qty_raw,
+                     "box_count": box_raw}))
         return records
 
     def all_document_numbers(self) -> list[str]:
