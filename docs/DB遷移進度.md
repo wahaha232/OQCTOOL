@@ -106,28 +106,71 @@ commit：`3fc9f11`（程式）＋ 當天文件 commit
 - [x] `tools/formal_import_trial.py`：正式 Excel 複本（%TEMP%）跑正式匯入＋重建重跑 → **一致**，兩次結果完全相同；
       暫存資料夾已刪除；正式 Excel 與 settings.json 前後雜湊未變。
 
+## 第 4 天（2026-11-10，由第 5 天排程補做）— 已完成
+
+commit：`78c509b`（程式）。原訂 11/11 的第 4 天排程（oqc-db-day4）今天 13:2x 曾被觸發，
+偵測到本工作階段正在修改同一批檔案而主動中止、未改任何程式（見 `docs/DB遷移日報_2026-11-10_第4天_中止.md`）。
+依規則 1，由第 5 天排程先補完第 4 天再做第 5 天。
+
+### A. 切換到 SQLite
+- [x] `AppContext.make_repository()` → `SqliteRecordRepository(db, backup_service=SqliteBackupService)`；設定鍵 `db_file`（空白＝`default_db_path()`）。
+- [x] `excel_file`／`sheet_name` 保留，只用來預帶「從 Excel 匯入」來源。
+- [x] 首次啟動：資料庫不存在 → 主視窗 `offer_first_run_setup()` 說明並引導（從 Excel 匯入／建立空白資料庫／稍後再說）；稍後再說各頁顯示 0 筆不崩潰；沒有資料庫時存檔會提示。
+- [x] 錯誤訊息：快速登打、編輯、紀錄管理、首頁的 Excel 字樣改為資料庫用語（無法讀取資料庫、暫時無法存檔、資料已變動）。
+### B. 移除首頁自動刷新
+- [x] 移除計時器、狀態文字、常數、設定頁選項；舊設定鍵 `auto_refresh_*` 讀到時忽略（DEFAULTS 也移除）。
+- [x] 跨日換日保留：首頁 `showEvent` ＋ 主視窗每 60 秒跨日守門員（`day_rollover_e2e_check` 通過）。
+### C. 設定頁改版
+- [x] 移除選擇/開啟 Excel、工作表、檢查欄位、自動補欄、補登錄時間欄。
+- [x] 新增：資料庫位置（變更、網路/雲端位置警告、非資料庫檔拒絕）、從 Excel 匯入（接 ImportDialog）、建立空白資料庫、立即備份資料庫、開啟備份資料夾、備份保留份數。
+- [x] 全部「變更即生效並存檔」（`SettingsManager.set_and_save`），移除「套用並存檔」；存檔失敗提示並還原控制項；保留份數離開欄位/Enter 才存，不合理值提示並還原。
+### D. 匯出 Excel
+- [x] `src/services/excel_exporter.py`；`SqliteRecordRepository.list_export_rows(include_deleted)`。
+- [x] 欄位順序同原 OQC 紀錄表；日期/登錄時間為真正日期時間＋格式；月份/數量/箱數為數值；未填為空白儲存格；無法解析的手動登錄時間才寫文字；報告類型寫 1/2/1+2（匯入時的非預期原文照原文）；表頭凍結、欄寬。
+- [x] 匯出範圍：全部（預設，未刪除）／目前篩選結果；全部可勾選含已刪除（多「刪除註記」欄）。不可覆蓋舊 Excel 或資料庫。
+### E. 測試
+- [x] 新增 `tests/db_switch_e2e.py`（57 項）、`tests/test_excel_exporter.py`（5 項）、`tests/_db_helpers.py`。
+- [x] 改寫為 SQLite：phase1 的 reload/編輯測試、phase2b、date_year_*、home_date_filter、login_time、quantity_*、report_fix_ui、ui_p0/p1、keyword_warning_e2e、day_rollover、date_year_guard、gui_smoke、entry_number_input（後 4 支原本讀正式 config，已改暫存設定）。
+- [x] 刪除：`auto_refresh_columns_check.py`、`settings_auto_columns_e2e.py`（功能已移除）、phase2b `test_settings_load_sheets_closes_service`。
+
+## 第 5 天（2026-11-10 排程執行）— 已完成
+
+commit：`0c1724e`（程式＋說明文件）＋ 當天文件 commit
+
+### A. 清理
+- [x] `excel_service.py` 只剩唯讀解析（load、表頭定位、`iter_parsed_rows`、`read_all`、close），1060 行 → 約 260 行。
+- [x] 刪除 Excel 新增/修改/刪除、補欄、列號身分保護、mtime 外部修改檢查，以及 `ExcelLockedError`、`ExcelSourceChangedError`、`RecordRowMismatchError`、`MissingColumnError`、`ExcelRecordRepository`、`AppContext.make_service/configure`、`suggest_excel_path`。
+- [x] grep 確認 src/tools/tests 無殘留引用；AppContext、各模組檔頭、README 改為「資料存在內建資料庫」。
+- [x] 重複單號訊息改為「出通單號 X 已存在紀錄中，請確認是否重複登打」（第 3 天待決定第 1 項，依建議）。
+### B. 測試
+- [x] 契約測試只測 SQLite；刪除純 Excel 寫入細節測試（清單見第 5 天日報）。
+- [x] live_* 4 支刪除，改為 `tests/live_db_roundtrip.py`：正式 Excel 複本（%TEMP%）匯入暫存資料庫 → 核對 → 新增/軟刪除 → 刪暫存；已實跑一致，正式 Excel 與 settings.json 雜湊未變。
+- [x] pytest 178 項全過；檢查腳本 22 支，20 支通過，2 支為既有失敗（見下）。
+### C. 打包
+- [x] 版號 1.8.0（bump_version.py --minor），CHANGELOG 白話 6 條。
+- [x] Pillow 排除：正式 Excel 複本在「有/無 Pillow」下匯入、核對、匯出結果完全相同且無警告 → spec 排除 `PIL`、requirements 移除 pillow。
+- [x] `make_portable.bat` 打包成功、驗證全過：exe 27,552,406 bytes（約 26.3 MiB）；v1.7.3 為 28,364,771 bytes（約 27.1 MiB），小約 0.8 MB。exe 內確認無 PIL、有 sqlite3。
+- [x] 修正 `make_portable.py` 的關閉程式範圍：原本 `taskkill /IM 同名exe` 會連使用者在別的資料夾正在用的版本一起關掉，改為只關 dist\ 內啟動的行程（本次打包時使用者的 v1.7.3 正在執行，未受影響）。
+- [x] 新增隱藏參數 `--self-test <資料夾>`（`src/self_test.py`）：只在該資料夾產生假資料，跑「啟動→匯入樣本 Excel→新增一筆→匯出」。打包後 exe 在 %TEMP% 實跑 5 步驟全過，暫存資料夾已刪除。
+### D. 交付文件
+- [x] `docs/切換到資料庫操作說明.md`。
+
 ## 未完成項目
-- 無（第 3 天目標 A、B、C 皆完成）。
-- 未進版（version.py 未 bump）、未打包：依計畫留到第 5 天。
+- 無（第 4、5 天目標皆完成）。
+- 未 push（依規則由使用者決定）。
 
 ## 待使用者決定事項
-1. （第 4 天切換前）重複單號提示文字目前是「已存在 Excel 中」，SQLite 版沿用同一句；建議切換時改為「已存在紀錄中」。
-2. 報告類型非預期文字（試跑 16 筆）匯入後報告類型欄會是空白、原文另存：切換後畫面上這 16 筆的報告類型欄會從「顯示備註文字」變成「空白」。
-   若希望畫面仍看得到原文，第 4 天可在編輯視窗或表格提示中顯示 `report_type_raw`。
-3. 資料庫自動備份間隔目前定為 30 分鐘（保留份數沿用設定的 keep_backups，預設 30 份）。若希望改成「每天第一次寫入」或其他間隔，第 4 天可放到設定頁。
+1. 是否推送到 GitHub（目前只 commit 在本機 main）。
+2. 報告類型非預期原文（試跑 16 筆）：目前只保存在資料庫並在「匯出 Excel」時照原文輸出，畫面上報告類型欄為空白。是否要在編輯視窗/表格提示顯示原文？
+3. 資料庫自動備份間隔固定 30 分鐘（設定頁未開放調整）。要改成可設定或其他規則嗎？
+4. `docs/OQCTOOL_全部程式碼.txt`（11/09 產生、未納入 git）：正式匯入任務的前置檢查要求「沒有未 commit 的修改」，請決定 commit、刪除或加入 .gitignore，否則該任務會停在前置檢查。
+5. 既有失敗的 2 支檢查腳本（`_layout_shot_check.py`、`shipment_box_stats_check.py` 預期統計卡 11 張、實際 13 張，v1.7.x 新增卡片後未更新）：是否在統計改善計畫（11/16～）一併更新預期值？
 
-## 隔天（第 4 天）要注意
-- 第 4 天目標：切換＋設定頁＋備份＋匯出。
-  - 設定頁接 `ImportDialog`：連 `import_succeeded` → 寫入設定（例如新增 `db_file`）並切換；預設目標用 `default_db_path()`。
-  - `AppContext.make_repository()` 改回傳 `SqliteRecordRepository(db, backup_service=SqliteBackupService(db))`。
-  - 切換後 settings_page 的 Excel 專屬功能（工作表清單、欄位檢查、補欄位）要改成「匯出」用途或隱藏。
-- **正式匯入建檔不在 5 天內執行**（由使用者切換當天自己按）。
-- SQLite 版與 Excel 版刻意不同處（第 2 天已記，仍有效）：修改以紀錄編號＋原單號確認身分；單號空白也能修改／刪除；被鎖時讀取也可能失敗。
-- 3 支檢查腳本依規則**未執行**（會寫回 settings.json）：`entry_number_input_check.py`、`gui_smoke_check.py`、`live_final_state_check.py`。
-- 既有失敗（與本計畫無關）：`_layout_shot_check.py`、`shipment_box_stats_check.py`（預期統計卡 11 張，實際 13 張）。
-- 檢查腳本會在 %TEMP% 留下暫存資料夾：今天這次產生的（含 2 個正式檔複本）已逐一刪除；
-  %TEMP% 另有先前執行留下的 oqc_*／oqctool_* 資料夾（只含 sample.xlsx 假資料、無正式檔複本），
-  今天的自動清理被權限規則擋下（不允許萬用字元整批刪除共用暫存區），未處理。
+## 後續要注意
+- 統計改善（11/16～11/18）、介面最佳化（11/19～11/20）完成並打包最終版後，才執行 oqc-release-import；在那之前繼續用 v1.7.3。
+- 新版請放在獨立資料夾（例如 `桌面\TOOL\OQC紀錄表登打小幫手v1.8.x\`），不要覆蓋 v1.7.3；執行 oqc-release-import 時告訴它這個資料夾。
+- 新版可攜資料夾的 `config\settings.json` 預設 `excel_file` 為空白：在 App 內匯入需手動選來源 Excel。
+- 打包版為瘦身不含 Qt offscreen 外掛：GUI 自動測試請用原始碼執行；exe 冒煙用 `--self-test`。
 
 ## 第 1 天提出的待決定事項（第 2 天已依下方「使用者決定」實作）
 1. 重複出通單號（未刪除 8 組 16 列；含已刪除列另 4 組）：建議**全部保留匯入**，SQLite 不對單號設唯一限制，另加「重複」標記供核對。
