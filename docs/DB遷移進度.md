@@ -155,6 +155,11 @@ commit：`0c1724e`（程式＋說明文件）＋ 當天文件 commit
 ### D. 交付文件
 - [x] `docs/切換到資料庫操作說明.md`。
 
+### 第 5 天補充修正（主工作階段回報）
+- [x] commit `b4fd7fc`：打包版忽略非 windows 的 `QT_QPA_PLATFORM`（避免「no Qt platform plugin」錯誤視窗）；`main.py` 錯誤攔截補回 `QMessageBox` import（第 4 天誤刪）。
+- [x] 新增 `tests/test_main_entry.py`（3 項）；pytest 181 全過；重新打包 exe 27,552,910 bytes；exe 一般啟動（含刻意設 offscreen）與 `--self-test` 皆正常、無錯誤視窗。
+- 日報：`docs/DB遷移日報_2026-11-10_第5天_補充修正.md`。
+
 ## 未完成項目
 - 無（第 4、5 天目標皆完成）。
 - 未 push（依規則由使用者決定）。
