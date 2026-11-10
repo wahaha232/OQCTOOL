@@ -1,8 +1,8 @@
 """數量／箱數功能檢查(離屏 offscreen)。
 
 驗證：
-  1. Excel 讀寫：新增含數量/箱數的紀錄 → 讀回值正確；0 視為未填(留白)。
-  2. 舊格式(無「數量」「箱數」欄)仍可讀寫，不會壞。
+  1. 資料庫讀寫：新增含數量/箱數的紀錄 → 讀回值正確；0 視為未填。
+  2. 舊格式 Excel(無「數量」「箱數」欄)仍可匯入，不會壞。
   3. 首頁：區間列表有數量/箱數欄、統計卡片加總正確。
   4. 快速登打：欄位存在、collect 帶入、clear 歸零。
   5. 主視窗：系統匣還原會回到最大化狀態。
@@ -22,7 +22,6 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 import openpyxl                                     # noqa: E402
 
 from src.models.oqc_record import OQCRecord         # noqa: E402
-from src.services.excel_service import ExcelService  # noqa: E402
 from src.utils import helpers                        # noqa: E402
 
 
@@ -54,62 +53,44 @@ def main():
          "客戶B", "力垣", "LIP-002", "國內", "2", 500, 2],
     ])
 
-    # --- 1) ExcelService 寫入/讀回 ---
-    svc = ExcelService(xlsx, "NEW")
-    svc.load()
-    assert "quantity" in svc.column_map, svc.column_map
-    assert "box_count" in svc.column_map, svc.column_map
-    recs = svc.read_all()
+    # --- 1) 資料庫寫入/讀回(2026/11：樣本 Excel 匯入暫存資料庫) ---
+    from tests._db_helpers import db_records, use_excel_as_db
+    app = QApplication.instance() or QApplication([])
+    settings = SettingsManager(os.path.join(tmp, "settings.json"))
+    ctx = AppContext(settings)
+    use_excel_as_db(ctx, xlsx)
+    recs = db_records(ctx)
     assert [r.quantity for r in recs] == [1200, 500], [r.quantity for r in recs]
     assert [r.box_count for r in recs] == [3, 2]
-
-    row = svc.add_record(OQCRecord(
+    repo = ctx.make_repository()
+    rid = repo.add_record(OQCRecord(
         month=today.month, date=datetime(today.year, today.month, today.day),
         customer="客戶C", company="力禾", document_number="SCO-003",
         shipment_type="出口", report_type="紙本", quantity=88, box_count=4))
-    svc.close()
-    svc2 = ExcelService(xlsx, "NEW")
-    svc2.load()
-    by_doc = {r.document_number: r for r in svc2.read_all()}
+    by_doc = {r.document_number: r for r in db_records(ctx)}
     assert by_doc["SCO-003"].quantity == 88 and by_doc["SCO-003"].box_count == 4
-    assert by_doc["SCO-003"].excel_row == row
-    # 0 視為未填 → 寫入 None(留白)
-    svc2.add_record(OQCRecord(
+    assert by_doc["SCO-003"].record_id == rid
+    # 0 視為未填
+    repo.add_record(OQCRecord(
         month=today.month, date=datetime(today.year, today.month, today.day),
         customer="客戶D", company="力禾", document_number="SCO-004",
         shipment_type="出口", report_type="紙本", quantity=0, box_count=0))
-    svc2.close()
-    svc3 = ExcelService(xlsx, "NEW")
-    svc3.load()
-    ws = svc3.worksheet
-    cmap = svc3.column_map
-    d_row = next(r.excel_row for r in svc3.read_all()
-                 if r.document_number == "SCO-004")
-    assert ws.cell(row=d_row, column=cmap["quantity"]).value is None
-    assert ws.cell(row=d_row, column=cmap["box_count"]).value is None
-    svc3.close()
-    print("EXCEL 數量/箱數 讀寫 OK")
+    d = next(r for r in db_records(ctx) if r.document_number == "SCO-004")
+    assert d.quantity == 0 and d.box_count == 0
+    print("資料庫 數量/箱數 讀寫 OK")
 
-    # --- 2) 舊格式(無該兩欄)相容 ---
+    # --- 2) 舊格式(無該兩欄)Excel 匯入相容 ---
     legacy = os.path.join(tmp, "legacy.xlsx")
     make_sample(legacy, [
         [today.month, datetime(today.year, today.month, today.day),
          "客戶A", "力禾", "SCO-101", "出口", "1"],
     ], extra_headers=())
-    svc_l = ExcelService(legacy, "NEW")
-    svc_l.load()
-    assert "quantity" not in svc_l.column_map
-    old = svc_l.read_all()[0]
+    from src.services.excel_importer import import_excel
+    legacy_db = os.path.join(tmp, "legacy.db")
+    import_excel(legacy, "NEW", legacy_db)
+    old = db_records(legacy_db)[0]
     assert old.quantity == 0 and old.box_count == 0
-    svc_l.add_record(OQCRecord(
-        month=today.month, date=datetime(today.year, today.month, today.day),
-        customer="客戶B", company="力禾", document_number="SCO-102",
-        shipment_type="出口", report_type="電子", quantity=999, box_count=9))
-    svc_l.close()
-    svc_l2 = ExcelService(legacy, "NEW")
-    svc_l2.load()
-    assert {r.document_number for r in svc_l2.read_all()} == {"SCO-101", "SCO-102"}
-    print("舊格式相容 OK")
+    print("舊格式匯入相容 OK")
 
     # --- 3) 工具函式 ---
     assert helpers.to_int_number("1,200") == 1200
@@ -123,10 +104,6 @@ def main():
 
 
     # --- 4) 首頁 UI ---
-    app = QApplication.instance() or QApplication([])
-    settings = SettingsManager(os.path.join(tmp, "settings.json"))
-    ctx = AppContext(settings)
-    ctx.configure(xlsx, "NEW")
     ctx.reload()
     page = HomePage(ctx)
     page.range_combo.setCurrentIndex(3)            # 全部

@@ -32,7 +32,13 @@ class Check:
 def main() -> int:
     app = QApplication.instance() or QApplication([])
     print("Qt platform:", app.platformName())
-    win = MainWindow(AppContext(SettingsManager(os.path.join(PJ, "config", "settings.json"))))
+    # 2026/11：改用暫存設定＋暫存資料庫(不讀寫正式 config)
+    import tempfile
+    from tests._db_helpers import make_db, make_settings
+    tmp = tempfile.mkdtemp(prefix="oqc_entry_num_")
+    ctx = AppContext(make_settings(tmp, make_db(tmp)))
+    ctx.reload()
+    win = MainWindow(ctx)
     win.show()
     win.switch_page(1)
     QTest.qWait(400)

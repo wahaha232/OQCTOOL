@@ -1,7 +1,7 @@
 """登錄時間 + 跨日換日 驗證(2026/10 新增)。
 
 驗證三件事（皆使用 temp 樣本檔，不碰正式 Excel）：
-  1. ExcelService 在 Excel 沒有「登錄時間」欄時不寫入；補欄後新增會自動記時間。
+  1. 舊 Excel(無「登錄時間」欄)匯入後沒有登錄時間；新增到資料庫會自動記時間。
   2. HomePage / RecordsPage 會顯示「登錄時間」欄。
   3. 首頁跨日時結束日會自動從「舊的今天」跳到「新的今天」（僅在使用者原本
      就停在今天時才自動換，避免覆蓋手動選定的歷史日期）。
@@ -80,11 +80,12 @@ def main() -> int:
 
     app = QApplication.instance() or QApplication([])
     ctx = AppContext(SettingsManager(os.path.join(tmp, "settings.json")))
-    ctx.configure(xlsx, "NEW")
+    from tests._db_helpers import use_excel_as_db
+    use_excel_as_db(ctx, xlsx)      # 2026/11：樣本 Excel 匯入暫存資料庫
     assert ctx.reload(), ctx.last_error
 
-    print("--- 1) 舊檔(無此欄)：只用畫面顯示，不寫入檔案 ---")
-    check("舊 Excel 沒有 created_at", ctx.current_records[0].created_at is None)
+    print("--- 1) 舊檔(無此欄)匯入後：沒有登錄時間 ---")
+    check("舊 Excel 匯入後沒有 created_at", ctx.current_records[0].created_at is None)
     check("舊列顯示為空字串",
           ctx.current_records[0].display_created_at == "",
           f"→ {ctx.current_records[0].display_created_at!r}")
@@ -101,7 +102,7 @@ def main() -> int:
           helpers.format_created_at(date(2026, 10, 7)) == "2026/10/07",
           f"→ {helpers.format_created_at(date(2026, 10, 7))}")
 
-    print("\n--- 3) 補上欄位後：新增自動記錄登錄時間 ---")
+    print("\n--- 3) 資料庫：新增自動記錄登錄時間 ---")
     def fresh_record():
         """由目前記憶體紀錄複製一份「等同快速登打新建」的紀錄。
 
@@ -115,17 +116,9 @@ def main() -> int:
         rec.excel_row = None
         return rec
 
-    svc = ctx.make_service()
-    added = svc.ensure_created_at_column_in_file()
-    svc.close()
-    check("已補上「登錄時間」欄", added == ["登錄時間"], f"→ {added}")
-    assert ctx.reload()
-
     newrec = fresh_record()
-    svc = ctx.make_service()
-    svc.load()
-    svc.add_record(newrec)
-    svc.close()
+    newrec.document_number = newrec.document_number + "-NEW"
+    ctx.make_repository().add_record(newrec, allow_duplicate=True)
     assert ctx.reload()
     stamped = [r for r in ctx.current_records if r.created_at]
     check("新增的該筆有登錄時間", len(stamped) == 1, f"→ {len(stamped)}")
@@ -187,15 +180,15 @@ def main() -> int:
     home._today_marker = yesterday
     home._end_date = yesterday
     home._last_refresh = datetime.combine(yesterday, time(23, 55))
-    home._sync_auto_label()
-    before = home.auto_lbl.text()
+    home._sync_update_label()
+    before = home.update_lbl.text()
     home._check_day_rollover()
     check("跨日後 _today_marker 更新為今天",
           home._today_marker == date.today(), f"→ {home._today_marker}")
     check("跨日後狀態列有換日提示",
           "跨日" in home.status_lbl.text(), f"→ {home.status_lbl.text()!r}")
-    check("跨日會重算自動刷新提示(未拋錯)",
-          isinstance(home.auto_lbl.text(), str), f"before={before!r}")
+    check("跨日後「最後更新」標示仍可正常顯示(未拋錯)",
+          isinstance(home.update_lbl.text(), str), f"before={before!r}")
 
     print(f"\n結果: {state['ok']} 通過 / {state['bad']} 失敗")
     return 1 if state["bad"] else 0

@@ -109,11 +109,13 @@ def main() -> int:
     from src.ui.app_context import AppContext
     from src.ui.entry_page import EntryPage
     from src.ui.record_edit_dialog import RecordEditDialog
-    from src.utils.settings_manager import SettingsManager
-
-    ctx = AppContext(SettingsManager())
-    if not ctx.current_records:
-        ctx.reload()
+    # 2026/11：改用暫存設定＋暫存資料庫(不讀正式 config 與正式資料)
+    import shutil
+    import tempfile
+    from tests._db_helpers import make_db, make_settings, sample_record
+    tmp = tempfile.mkdtemp(prefix="oqc_date_guard_")
+    ctx = AppContext(make_settings(tmp, make_db(tmp, [sample_record(0)])))
+    ctx.reload()
 
     entry = EntryPage(ctx)
     check("快速登打頁日期欄為 SafeDateEdit",
@@ -142,7 +144,7 @@ def main() -> int:
     from src.models.oqc_record import OQCRecord
 
     fake = OQCRecord(month=9, date=datetime(2027, 9, 23),
-                     customer="和碩(ASU)", company="力禾",
+                     customer="客戶A", company="力禾",
                      document_number="SCO-220-26T9A0813",
                      shipment_type="國內", report_type="",
                      quantity=2100000, box_count=3, excel_row=1381)
@@ -163,11 +165,7 @@ def main() -> int:
     check("更正後提示消失", d.date_hint.text() == "" or
           "年份可能登打錯誤" not in d.date_hint.text())
 
-    bad = [r for r in ctx.current_records
-           if r.date and r.date.year == 2027]
-    if bad:
-        print(f"      (正式資料仍有 {len(bad)} 筆 2027，建議由使用者手動更正)")
-    print("      實際資料檢查完成")
+    shutil.rmtree(tmp, ignore_errors=True)
 
     print(f"\n結果: {len(OK)} 通過 / {len(BAD)} 失敗")
     for label in BAD:

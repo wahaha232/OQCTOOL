@@ -1,26 +1,40 @@
 """
-設定(提示詞 §35-36、§46 note; sheet 依 Excel 實際讀取而非硬編碼 NEW)
+設定頁(2026/11 DB 遷移後改版)
+
+- 資料庫位置：顯示目前路徑、可變更(提醒不要放網路磁碟或雲端同步資料夾)。
+- 從 Excel 匯入(接 ImportDialog)、建立空白資料庫。
+- 立即備份資料庫、開啟備份資料夾、備份保留份數。
+- 主題、關鍵字警告。
+
+套用方式：所有設定「變更即生效並存檔」(沒有「套用並存檔」按鈕)。
+存檔失敗時顯示訊息，並把控制項還原成實際生效的值；數字欄位在離開欄位或
+按 Enter 時才存，輸入不合理的值會提示並還原。
 """
 from __future__ import annotations
 
 import os
-import subprocess
-import sys
 
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QFileDialog, QFormLayout,
                                QHBoxLayout, QLabel, QLineEdit, QMessageBox,
-                               QPushButton, QSpinBox, QVBoxLayout, QWidget)
+                               QPushButton, QVBoxLayout, QWidget)
 
 from src.services import keyword_service as kw
 from src.services.backup_service import DEFAULT_KEEP_BACKUPS
-from src.services.excel_service import ExcelLockedError
-from src.ui.home_page import (DEFAULT_AUTO_REFRESH_SECS,
-                              MIN_AUTO_REFRESH_SECS)
+from src.services.sqlite_repository import (SqliteRecordRepository,
+                                            create_database)
 from src.ui.keyword_manager_dialog import KeywordManagerDialog
 from src.utils.logger import get_logger
+from src.utils.settings_manager import is_unsafe_db_location
 from src.version import changelog_text, version_with_date
 
 log = get_logger("settings")
+
+MAX_KEEP_BACKUPS = 999
+SAVE_FAILED_TEXT = ("設定無法存檔（設定檔所在資料夾可能沒有寫入權限）。\n"
+                    "已還原為原本的設定值。")
+UNSAFE_LOCATION_TEXT = (
+    "這個位置看起來是網路磁碟或雲端同步資料夾（OneDrive、Dropbox 等）。\n"
+    "資料庫放在這些位置可能因同步或網路中斷而損毀，建議改放本機磁碟。")
 
 
 class SettingsPage(QWidget):
@@ -28,8 +42,12 @@ class SettingsPage(QWidget):
         super().__init__(parent)
         self.context = context
         self.on_theme_changed = on_theme_changed
+        self._keep_editing = False          # 避免提示視窗造成 editingFinished 重入
         self._build()
 
+    # ------------------------------------------------------------------ #
+    # 版面
+    # ------------------------------------------------------------------ #
     def _build(self):
         root = QVBoxLayout(self)
         root.setContentsMargins(18, 18, 18, 18)
@@ -38,86 +56,86 @@ class SettingsPage(QWidget):
         root.addWidget(title)
 
         form = QFormLayout()
-        # Excel 檔
-        file_row = QHBoxLayout()
-        self.file_lbl = QLineEdit()
-        self.file_lbl.setReadOnly(True)
-        file_row.addWidget(self.file_lbl, 1)
-        choose_btn = QPushButton("選擇 Excel")
-        choose_btn.clicked.connect(self.choose_excel)
-        file_row.addWidget(choose_btn)
-        open_btn = QPushButton("開啟 Excel")
-        open_btn.clicked.connect(self.open_excel)
-        file_row.addWidget(open_btn)
-        folder_btn = QPushButton("開啟資料夾")
-        folder_btn.clicked.connect(self.open_folder)
-        file_row.addWidget(folder_btn)
-        form.addRow("Excel 檔案", file_row)
 
-        # 工作表
-        sheet_row = QHBoxLayout()
-        self.sheet_combo = QComboBox()
-        sheet_row.addWidget(self.sheet_combo, 1)
-        reload_btn = QPushButton("重新讀取 Sheet")
-        reload_btn.clicked.connect(self.load_sheets)
-        sheet_row.addWidget(reload_btn)
-        form.addRow("工作表", sheet_row)
+        # 資料庫位置
+        db_row = QHBoxLayout()
+        self.db_edit = QLineEdit()
+        self.db_edit.setReadOnly(True)
+        db_row.addWidget(self.db_edit, 1)
+        self.change_db_btn = QPushButton("變更位置…")
+        self.change_db_btn.setToolTip(
+            "改用其他位置的資料庫檔（不會搬移目前的資料）。\n"
+            "請放在本機磁碟，不要放網路磁碟或雲端同步資料夾。")
+        self.change_db_btn.clicked.connect(lambda: self.change_db_location())
+        db_row.addWidget(self.change_db_btn)
+        self.open_db_folder_btn = QPushButton("開啟資料夾")
+        self.open_db_folder_btn.clicked.connect(self.open_db_folder)
+        db_row.addWidget(self.open_db_folder_btn)
+        form.addRow("資料庫位置", db_row)
 
-        # 備份：文案需真實反映 BackupService 的保留策略(預設 keep_backups=30，
-        # 超過保留數量的舊備份會被自動清除；keep=0 才是永久保留)。
-        keep = self.context.settings.get_int("keep_backups",
-                                             DEFAULT_KEEP_BACKUPS)
-        if keep > 0:
-            backup_text = (
-                "每次新增/修改/刪除前，皆會把整個 Excel 備份一份到"
-                " backup\\ 資料夾，\n"
-                f"為避免佔用空間，只保留最近 {keep} 份，超過的舊備份會自動刪除。")
-        else:
-            backup_text = (
-                "每次新增/修改/刪除前，皆會把整個 Excel 備份一份到"
-                " backup\\ 資料夾，\n目前設定為永久保留，不會自動刪除。")
-        backup_note = QLabel(backup_text)
-        backup_note.setWordWrap(True)
-        backup_note.setObjectName("Hint")
-        self.backup_note = backup_note
-        form.addRow("備份", backup_note)
+        self.db_status_lbl = QLabel("")
+        self.db_status_lbl.setObjectName("Hint")
+        self.db_status_lbl.setWordWrap(True)
+        form.addRow("", self.db_status_lbl)
 
-        # 主題
+        # 匯入 / 建立
+        imp_row = QHBoxLayout()
+        self.import_btn = QPushButton("從 Excel 匯入…")
+        self.import_btn.setToolTip(
+            "把舊的 OQC 紀錄表 Excel 匯入到資料庫：先自動備份 Excel，\n"
+            "匯入後逐筆核對，一致才啟用。來源 Excel 不會被修改。")
+        self.import_btn.clicked.connect(self.open_import_dialog)
+        imp_row.addWidget(self.import_btn)
+        self.create_db_btn = QPushButton("建立空白資料庫")
+        self.create_db_btn.setToolTip("不匯入舊資料，直接從空白開始登打。")
+        self.create_db_btn.clicked.connect(lambda: self.create_empty_database())
+        imp_row.addWidget(self.create_db_btn)
+        imp_row.addStretch(1)
+        form.addRow("匯入", imp_row)
+
+        # 備份
+        bk_row = QHBoxLayout()
+        self.backup_now_btn = QPushButton("立即備份資料庫")
+        self.backup_now_btn.clicked.connect(lambda: self.backup_now())
+        bk_row.addWidget(self.backup_now_btn)
+        self.open_backup_btn = QPushButton("開啟備份資料夾")
+        self.open_backup_btn.clicked.connect(self.open_backup_folder)
+        bk_row.addWidget(self.open_backup_btn)
+        bk_row.addStretch(1)
+        form.addRow("備份", bk_row)
+
+        keep_row = QHBoxLayout()
+        self.keep_edit = QLineEdit()
+        self.keep_edit.setFixedWidth(80)
+        self.keep_edit.setToolTip(
+            f"0～{MAX_KEEP_BACKUPS}；0 = 永久保留、不自動刪除舊備份。\n"
+            "離開欄位或按 Enter 後才會存檔。")
+        self.keep_edit.editingFinished.connect(self._keep_edited)
+        keep_row.addWidget(self.keep_edit)
+        keep_row.addWidget(QLabel("份（0 = 永久保留）"))
+        keep_row.addStretch(1)
+        form.addRow("備份保留份數", keep_row)
+
+        self.backup_note = QLabel("")
+        self.backup_note.setWordWrap(True)
+        self.backup_note.setObjectName("Hint")
+        form.addRow("", self.backup_note)
+
+        # 主題(變更即生效)
         self.theme_combo = QComboBox()
         self.theme_combo.addItem("淺色 (Light)", "light")
         self.theme_combo.addItem("深色 (Dark)", "dark")
         self.theme_combo.currentIndexChanged.connect(self._theme_changed)
         form.addRow("主題", self.theme_combo)
 
-        # 首頁自動刷新(需求 6)
-        auto_row = QHBoxLayout()
-        self.auto_chk = QCheckBox("啟用首頁自動刷新")
-        self.auto_chk.setToolTip(
-            "勾選後，首頁會依下方間隔自動重新讀取 Excel；\n"
-            "期間不會改變你目前選的日期區間與範圍。")
-        auto_row.addWidget(self.auto_chk)
-        auto_row.addSpacing(12)
-        auto_row.addWidget(QLabel("間隔"))
-        self.auto_secs = QSpinBox()
-        self.auto_secs.setRange(5, 3600)
-        self.auto_secs.setSuffix(" 秒")
-        self.auto_secs.setSingleStep(5)
-        self.auto_secs.setToolTip(
-            "自動刷新的間隔秒數(最短 5 秒，預設 60 秒)。\n"
-            "建議 30～300 秒，避免頻繁讀取大型 Excel。")
-        auto_row.addWidget(self.auto_secs)
-        self.auto_chk.toggled.connect(self.auto_secs.setEnabled)
-        auto_row.addStretch(1)
-        form.addRow("自動刷新", auto_row)
-
-        # 關鍵字警告(2026/10 新增)：可設定多條規則(範圍/關鍵字/比對/原因)，
-        # 於快速登打、編輯紀錄、刪除紀錄時比對並跳出警告。規則存於 settings.json。
+        # 關鍵字警告(2026/10)：規則存於 settings.json。
         kw_row = QHBoxLayout()
         self.keyword_chk = QCheckBox("啟用關鍵字警告")
         self.keyword_chk.setToolTip(
             "啟用後，快速登打輸入客戶名稱完成會即時提醒；\n"
             "新增／編輯紀錄存檔前會依規則比對欄位內容並詢問「繼續／取消」。\n"
             "刪除紀錄不檢查關鍵字；規則清單為空時不影響任何操作。")
+        self.keyword_chk.toggled.connect(self._keyword_toggled)
         kw_row.addWidget(self.keyword_chk)
         self.keyword_manage_btn = QPushButton("管理關鍵字…")
         self.keyword_manage_btn.setToolTip("新增／編輯／刪除／啟停關鍵字規則。")
@@ -131,52 +149,11 @@ class SettingsPage(QWidget):
         self.keyword_status_lbl.setWordWrap(True)
         form.addRow("", self.keyword_status_lbl)
 
-        # 數量／箱數／登錄時間／併箱／運送方式 欄位
-        col_row = QHBoxLayout()
-        self.auto_col_chk = QCheckBox(
-            "寫入時自動補上新欄位（數量／箱數／併箱／運送方式／登錄時間）")
-        self.auto_col_chk.setToolTip(
-            "開啟時：儲存紀錄前若 Excel 缺少「數量／箱數／併箱／運送方式／登錄時間」欄，\n"
-            "程式會自動在「刪除註記」左側補上這些欄位(先備份再寫入)。\n"
-            "既有欄位與資料位置完全不變。")
-        col_row.addWidget(self.auto_col_chk)
-        col_row.addStretch(1)
-        form.addRow("自動補欄", col_row)
+        apply_note = QLabel("所有設定變更後立即生效並自動存檔。")
+        apply_note.setObjectName("Hint")
+        form.addRow("", apply_note)
 
-        self.add_col_btn = QPushButton(
-            "立即為目前 Excel 補上缺少的欄位（數量／箱數／併箱／運送方式／登錄時間）")
-        self.add_col_btn.setToolTip(
-            "讀取目前設定的 Excel，缺少哪一欄就補哪一欄(補在「刪除註記」左側)，\n"
-            "寫入前會自動備份一份到 backup\\。")
-        self.add_col_btn.clicked.connect(self.add_optional_columns)
-        form.addRow("", self.add_col_btn)
-
-        # 登錄時間欄(2026/10 新增)
-        stamp_row = QHBoxLayout()
-        self.stamp_status_lbl = QLabel("")
-        self.stamp_status_lbl.setWordWrap(True)
-        self.stamp_status_lbl.setObjectName("Hint")
-        stamp_row.addWidget(self.stamp_status_lbl, 1)
-        form.addRow("登錄時間", stamp_row)
-        note = QLabel(
-            "快速登打按「儲存紀錄」時，程式會自動記下當時的時間並顯示在\n"
-            "首頁／紀錄管理；Excel 若有「登錄時間」欄才會寫入檔案。")
-        note.setWordWrap(True)
-        note.setObjectName("Hint")
-        form.addRow("", note)
-        self.add_stamp_btn = QPushButton("立即為目前 Excel 補上「登錄時間」欄")
-        self.add_stamp_btn.setToolTip(
-            "在「刪除註記」左側插入「登錄時間」欄(先自動備份到 backup\\)；\n"
-            "既有欄位與資料位置完全不變，已存在的舊資料不受影響。")
-        self.add_stamp_btn.clicked.connect(self.add_created_at_column)
-        form.addRow("", self.add_stamp_btn)
-
-        self.col_status_lbl = QLabel("")
-        self.col_status_lbl.setWordWrap(True)
-        self.col_status_lbl.setObjectName("Hint")
-        form.addRow("", self.col_status_lbl)
-
-        # 版本資訊(2026/10 新增)：讓使用者不必找檔案就能回報版本。
+        # 版本資訊
         self.version_lbl = QLabel(version_with_date())
         self.version_lbl.setObjectName("Hint")
         self.version_lbl.setToolTip(changelog_text(limit=3))
@@ -186,109 +163,65 @@ class SettingsPage(QWidget):
         ver_note.setObjectName("Hint")
         form.addRow("", ver_note)
 
-        save_btn = QPushButton("套用並存檔")
-        save_btn.setObjectName("Primary")
-        save_btn.clicked.connect(self.apply_settings)
-        form.addRow(save_btn)
         root.addLayout(form)
         root.addStretch(1)
+        self._load_keep()                  # 備份說明一建立就反映保留份數
 
+    # ------------------------------------------------------------------ #
+    # 顯示(只讀設定，不寫檔)
+    # ------------------------------------------------------------------ #
     def refresh_data(self):
-        self.file_lbl.setText(self.context.excel_path or "（尚未選擇 Excel）")
-        theme = self.context.settings.get("theme", "light")
-        idx = self.theme_combo.findData(theme)
-        self.theme_combo.setCurrentIndex(max(0, idx))
-        self._load_auto_refresh_fields()
-        self.auto_col_chk.setChecked(
-            self.context.settings.get_bool("auto_add_columns", True))
-        self.keyword_chk.setChecked(kw.is_enabled(self.context.settings))
+        ctx = self.context
+        self.db_edit.setText(ctx.db_path)
+        self._refresh_db_status()
+        self._load_keep()
+        theme = ctx.settings.get("theme", "light")
+        self.theme_combo.blockSignals(True)
+        self.theme_combo.setCurrentIndex(max(0, self.theme_combo.findData(theme)))
+        self.theme_combo.blockSignals(False)
+        self.keyword_chk.blockSignals(True)
+        self.keyword_chk.setChecked(kw.is_enabled(ctx.settings))
+        self.keyword_chk.blockSignals(False)
         self._refresh_keyword_status()
-        # 工作表 / 數量欄 / 登錄時間三項狀態共用「同一次」載入，
-        # 避免同一個 workbook 在一次刷新中被開三次(P1)。
-        self._apply_inspection()
 
-    def _inspect_excel(self) -> dict | None:
-        """一次載入目前 Excel，取得工作表名稱與欄位狀態(唯讀)。
-
-        回傳 dict；未選擇 Excel 或讀取失敗回 None(失敗原因放 `_inspect_error`)。
-        只讀取中繼資料，不修改任何資料。
-        """
-        from src.services.excel_service import ExcelService
-        self._inspect_error = None
-        if not self.context.excel_path:
-            return None
-        svc = None
-        try:
-            svc = ExcelService(self.context.excel_path,
-                               sheet_name=self.context.sheet_name)
-            sheets = svc.sheet_names()
-            missing = svc.missing_columns()
-            return {
-                "sheets": sheets,
-                "missing": missing,
-                "has_q": svc.column_map.get("quantity"),
-                "has_b": svc.column_map.get("box_count"),
-                "created": svc.column_map.get("created_at"),
-            }
-        except Exception as exc:
-            self._inspect_error = exc
-            return None
-        finally:
-            if svc is not None:
-                try:
-                    svc.close()
-                except Exception:
-                    pass
-
-    def _apply_inspection(self):
-        """依單次 inspection 結果更新工作表下拉與欄位狀態文字。"""
-        info = self._inspect_excel()
-        if not self.context.excel_path:
-            self.sheet_combo.clear()
-            self.col_status_lbl.setText("尚未選擇 Excel。")
-            self.add_col_btn.setEnabled(False)
-            self.stamp_status_lbl.setText("尚未選擇 Excel。")
-            self.add_stamp_btn.setEnabled(False)
-            return
-        if info is None:
-            err = self._inspect_error
-            self.sheet_combo.clear()
-            self.col_status_lbl.setText(f"無法讀取欄位狀態：{err}")
-            self.stamp_status_lbl.setText(f"無法讀取欄位狀態：{err}")
-            self.add_col_btn.setEnabled(True)
-            self.add_stamp_btn.setEnabled(True)
-            return
-        current = self.context.sheet_name
-        sheets = info["sheets"]
-        self.sheet_combo.blockSignals(True)
-        self.sheet_combo.clear()
-        self.sheet_combo.addItems(sheets)
-        if current in sheets:
-            self.sheet_combo.setCurrentText(current)
-        self.sheet_combo.blockSignals(False)
-
-        self.add_col_btn.setEnabled(True)
-        if not info["missing"]:
-            self.col_status_lbl.setText(
-                f"✓ 已有「數量」(第 {info['has_q']} 欄)、"
-                f"「箱數」(第 {info['has_b']} 欄)。")
+    def _refresh_db_status(self):
+        ctx = self.context
+        count = ctx.record_count()
+        exists = ctx.has_database()
+        if not exists:
+            text = "尚未建立資料庫：請按「從 Excel 匯入…」或「建立空白資料庫」。"
+        elif count is None:
+            text = "無法讀取這個資料庫檔（可能不是本程式的資料庫或已損毀）。"
         else:
-            self.col_status_lbl.setText(
-                "尚未有：" + "、".join(info["missing"])
-                + "（按上方按鈕可立即補上；或儲存紀錄時，若已開啟「寫入時自動補上」也會補）")
+            active = len(ctx.current_records)
+            text = (f"✓ 資料庫已就緒：共 {count} 筆"
+                    f"（顯示中 {active} 筆，其餘為已刪除）。")
+        if is_unsafe_db_location(ctx.db_path):
+            text += "\n⚠ " + UNSAFE_LOCATION_TEXT.replace("\n", "")
+        self.db_status_lbl.setText(text)
+        self.create_db_btn.setEnabled(not exists)
+        self.backup_now_btn.setEnabled(exists)
 
-        self.add_stamp_btn.setEnabled(True)
-        if info["created"]:
-            self.stamp_status_lbl.setText(
-                f"✓ 已有「登錄時間」欄(第 {info['created']} 欄)，"
-                "新增時會自動寫入時間。")
+    def _current_keep(self) -> int:
+        return self.context.settings.get_int("keep_backups", DEFAULT_KEEP_BACKUPS)
+
+    def _load_keep(self):
+        keep = self._current_keep()
+        self.keep_edit.blockSignals(True)
+        self.keep_edit.setText(str(keep))
+        self.keep_edit.blockSignals(False)
+        self._sync_backup_note(keep)
+
+    def _sync_backup_note(self, keep: int):
+        head = ("新增／修改／刪除前會自動備份資料庫到資料庫旁的 backup\\ 資料夾"
+                "（距上次備份滿 30 分鐘才會再備份一次）。")
+        if keep > 0:
+            tail = f"只保留最近 {keep} 份，超過的舊備份會自動刪除。"
         else:
-            self.stamp_status_lbl.setText(
-                "目前 Excel 沒有「登錄時間」欄：新增時仍會在畫面顯示登錄時間，\n"
-                "但不會寫入檔案（按下方按鈕即可補上）。")
+            tail = "目前設定為永久保留，不會自動刪除。"
+        self.backup_note.setText(head + "\n" + tail)
 
     def _refresh_keyword_status(self):
-        """更新關鍵字規則狀態文字(唯讀)。"""
         rules = kw.load_rules(self.context.settings)
         enabled = kw.count_enabled(rules)
         if not rules:
@@ -298,259 +231,214 @@ class SettingsPage(QWidget):
             self.keyword_status_lbl.setText(
                 f"共 {len(rules)} 條規則（啟用 {enabled} 條）。")
 
+    # ------------------------------------------------------------------ #
+    # 變更即生效
+    # ------------------------------------------------------------------ #
+    def _save_failed(self):
+        QMessageBox.warning(self, "設定未儲存", SAVE_FAILED_TEXT)
+
+    def _keyword_toggled(self, checked: bool):
+        if not self.context.settings.set_and_save("keyword_warning_enabled",
+                                                  bool(checked)):
+            self._save_failed()
+            self.keyword_chk.blockSignals(True)
+            self.keyword_chk.setChecked(kw.is_enabled(self.context.settings))
+            self.keyword_chk.blockSignals(False)
+
+    def _keep_edited(self):
+        """備份保留份數：離開欄位或按 Enter 才存；不合理的值提示並還原。"""
+        if self._keep_editing:
+            return
+        self._keep_editing = True
+        try:
+            current = self._current_keep()
+            text = self.keep_edit.text().strip()
+            try:
+                value = int(text)
+            except ValueError:
+                value = None
+            if value is None or not 0 <= value <= MAX_KEEP_BACKUPS:
+                self._load_keep()
+                QMessageBox.warning(
+                    self, "數值不合理",
+                    f"備份保留份數請輸入 0～{MAX_KEEP_BACKUPS} 的整數"
+                    f"（0 = 永久保留）。\n已還原為目前的設定：{current}。")
+                return
+            if value != current and not self.context.settings.set_and_save(
+                    "keep_backups", value):
+                self._load_keep()
+                self._save_failed()
+                return
+            self._load_keep()
+        finally:
+            self._keep_editing = False
+
+    def _theme_changed(self):
+        data = self.theme_combo.currentData()
+        if not data or not self.on_theme_changed:
+            return
+        self.on_theme_changed(data)
+        # 存檔失敗時主視窗不會套用；下拉選單還原成實際生效的主題
+        actual = self.context.settings.get("theme", "light")
+        if actual != data:
+            self.theme_combo.blockSignals(True)
+            self.theme_combo.setCurrentIndex(
+                max(0, self.theme_combo.findData(actual)))
+            self.theme_combo.blockSignals(False)
+
     def open_keyword_manager(self):
-        """開啟關鍵字規則管理；儲存成功後更新狀態文字。"""
         dlg = KeywordManagerDialog(self.context.settings, self)
         if dlg.exec():
             self._refresh_keyword_status()
 
-    def _load_auto_refresh_fields(self):
-        """把設定檔的自動刷新值填回 UI(不觸發寫檔)。"""
-        settings = self.context.settings
-        enabled = settings.get_bool("auto_refresh_enabled", False)
-        secs = settings.get_int("auto_refresh_secs", DEFAULT_AUTO_REFRESH_SECS)
-        if secs < MIN_AUTO_REFRESH_SECS:
-            secs = DEFAULT_AUTO_REFRESH_SECS
-        for w in (self.auto_chk, self.auto_secs):
-            w.blockSignals(True)
-        self.auto_chk.setChecked(enabled)
-        self.auto_secs.setValue(secs)
-        self.auto_secs.setEnabled(enabled)
-        for w in (self.auto_chk, self.auto_secs):
-            w.blockSignals(False)
-
-    def choose_excel(self):
-        suggested = self.context.settings.suggest_excel_path()
-        start_dir = (os.path.dirname(self.context.excel_path)
-                     if self.context.excel_path else (suggested[0] if suggested else ""))
-        path, _ = QFileDialog.getOpenFileName(
-            self, "選擇 OQC Excel", start_dir or "",
-            "Excel 活頁簿 (*.xlsx);;所有檔案 (*.*)")
-        if not path:
-            return
-        # 明確拒絕 .xlsm：openpyxl 未以 keep_vba 載入，存回會清除所有巨集，
-        # 因此不支援含 VBA 的活頁簿，避免使用者無聲遺失巨集。
-        if os.path.splitext(path)[1].lower() == ".xlsm":
-            QMessageBox.warning(
-                self, "不支援 .xlsm",
-                "本工具不支援含巨集(.xlsm)的活頁簿。\n\n"
-                "若繼續使用，儲存時會清除該檔案中的所有 VBA 巨集。\n"
-                "請先在 Excel 中「另存新檔」為 .xlsx 後再選擇。")
-            return
-        self.file_lbl.setText(path)
+    # ------------------------------------------------------------------ #
+    # 資料庫位置 / 建立 / 匯入
+    # ------------------------------------------------------------------ #
+    def change_db_location(self, path: str | None = None) -> bool:
+        """改用其他位置的資料庫；回傳是否已切換。"""
         ctx = self.context
-        ctx.configure(path)
-        self.load_sheets()
+        if path is None:
+            path, _ = QFileDialog.getSaveFileName(
+                self, "選擇資料庫檔（可選既有檔或輸入新檔名）", ctx.db_path or "",
+                "OQC 資料庫 (*.db);;所有檔案 (*.*)",
+                options=QFileDialog.DontConfirmOverwrite)
+            if not path:
+                return False
+        path = os.path.abspath(path)
+        if os.path.normcase(path) == os.path.normcase(os.path.abspath(ctx.db_path)):
+            return False
+        if is_unsafe_db_location(path) and QMessageBox.question(
+                self, "位置不建議", UNSAFE_LOCATION_TEXT + "\n\n仍要使用這個位置嗎？",
+                QMessageBox.Yes | QMessageBox.No) != QMessageBox.Yes:
+            return False
+        create = False
+        if os.path.exists(path):
+            try:
+                SqliteRecordRepository(path).list_records()
+            except Exception as exc:
+                QMessageBox.warning(
+                    self, "無法使用",
+                    f"這個檔案不是可用的 OQC 資料庫：\n{path}\n\n{exc}")
+                return False
+        else:
+            box = QMessageBox(self)
+            box.setWindowTitle("此位置沒有資料庫")
+            box.setText(f"這個位置還沒有資料庫檔：\n{path}\n\n"
+                        "要現在建立空白資料庫，還是之後用「從 Excel 匯入」建立到這裡？")
+            btn_create = box.addButton("建立空白資料庫", QMessageBox.AcceptRole)
+            btn_later = box.addButton("只設定位置", QMessageBox.ActionRole)
+            box.addButton("取消", QMessageBox.RejectRole)
+            box.exec()
+            clicked = box.clickedButton()
+            if clicked is btn_create:
+                create = True
+            elif clicked is not btn_later:
+                return False
+        if create:
+            try:
+                create_database(path)
+            except Exception as exc:
+                QMessageBox.warning(self, "建立失敗", f"無法建立資料庫：\n{exc}")
+                return False
+        if not ctx.set_db_path(path):
+            self._save_failed()
+            return False
+        log.info("資料庫位置變更為 %s", path)
+        self.reload_all()
+        return True
+
+    def create_empty_database(self, confirm: bool = True) -> bool:
+        ctx = self.context
+        if ctx.has_database():
+            return False
+        if confirm and QMessageBox.question(
+                self, "建立空白資料庫",
+                f"將在以下位置建立空白資料庫：\n{ctx.db_path}\n\n"
+                "若有舊的 Excel 紀錄，建議改用「從 Excel 匯入…」。"
+                "仍要建立空白資料庫嗎？",
+                QMessageBox.Yes | QMessageBox.No) != QMessageBox.Yes:
+            return False
+        try:
+            ctx.create_empty_database()
+        except Exception as exc:
+            QMessageBox.warning(self, "建立失敗", f"無法建立資料庫：\n{exc}")
+            return False
+        # 第一次使用預設位置時，把路徑寫進設定，之後不受預設位置變動影響
+        if not ctx.settings.get("db_file"):
+            ctx.set_db_path(ctx.db_path)
+        self.reload_all()
+        return True
+
+    def open_import_dialog(self):
+        from src.ui.import_dialog import ImportDialog
+        ctx = self.context
+        dlg = ImportDialog(ctx.excel_path, ctx.sheet_name, ctx.db_path, self)
+        dlg.import_succeeded.connect(self._on_import_succeeded)
+        dlg.exec()
+        return dlg
+
+    def _on_import_succeeded(self, db_path: str):
+        if not self.context.set_db_path(db_path):
+            QMessageBox.warning(
+                self, "設定未儲存",
+                "匯入已完成，但無法把資料庫位置寫入設定檔。\n"
+                f"資料庫位置：{db_path}\n請確認設定檔資料夾可寫入後，"
+                "用「變更位置…」選擇這個檔案。")
+            return
         self.reload_all()
 
-    def load_sheets(self):
-        from src.services.excel_service import ExcelService
-        if not self.context.excel_path:
-            self.sheet_combo.clear()
-            return
-        svc = None
+    # ------------------------------------------------------------------ #
+    # 備份
+    # ------------------------------------------------------------------ #
+    def backup_now(self, notify: bool = True) -> str | None:
+        ctx = self.context
+        if not ctx.has_database():
+            QMessageBox.information(self, "尚無資料庫", "尚未建立資料庫，無法備份。")
+            return None
+        path = None
         try:
-            svc = ExcelService(self.context.excel_path)
-            sheets = svc.sheet_names()
-            current = self.context.sheet_name
-            self.sheet_combo.blockSignals(True)
-            self.sheet_combo.clear()
-            self.sheet_combo.addItems(sheets)
-            if current in sheets:
-                self.sheet_combo.setCurrentText(current)
-            self.sheet_combo.blockSignals(False)
-        except Exception as exc:
-            self.sheet_combo.clear()
-            QMessageBox.warning(self, "無法讀取", str(exc))
-        finally:
-            # 只讀取工作表名稱，讀完即關閉，避免 workbook 一直開著(P3)。
-            if svc is not None:
-                try:
-                    svc.close()
-                except Exception:
-                    pass
+            path = ctx.make_backup_service().create_backup()
+        except Exception as exc:                  # pragma: no cover - 防禦性
+            log.error("手動備份失敗: %s", exc)
+        if not path:
+            QMessageBox.warning(self, "備份失敗",
+                                "無法建立資料庫備份（備份資料夾可能不可寫或空間不足）。")
+            return None
+        if notify:
+            QMessageBox.information(self, "完成", f"✓ 已備份資料庫：\n{path}")
+        return path
 
+    def backup_folder(self) -> str:
+        base = os.path.dirname(os.path.abspath(self.context.db_path))
+        return os.path.join(base, "backup")
 
-    def apply_settings(self):
-        self.context.sheet_name = self.sheet_combo.currentText()
-        self.context.settings.set("sheet_name", self.sheet_combo.currentText())
-        self.context.settings.set("backup_dir", "")   # 保留欄位但固定空=同層 backup
-        # 首頁自動刷新 + 數量/箱數自動補欄(需求 5、6)
-        self.context.settings.set("auto_refresh_enabled",
-                                  self.auto_chk.isChecked())
-        self.context.settings.set("auto_refresh_secs", self.auto_secs.value())
-        self.context.settings.set("auto_add_columns",
-                                  self.auto_col_chk.isChecked())
-        self.context.settings.set("keyword_warning_enabled",
-                                  self.keyword_chk.isChecked())
-        self.context.settings.save()
-        self.reload_all()
-        secs = self._notify_auto_refresh()
-        QMessageBox.information(
-            self, "完成",
-            "✓ 設定已儲存並重新讀取 Excel"
-            + (f"\n自動刷新：每 {secs} 秒" if secs else "\n自動刷新：關閉"))
-
-    def _notify_auto_refresh(self) -> int:
-        """請首頁依新設定重啟自動刷新計時器；回傳實際秒數(0=關閉)。"""
-        w = self.window()
-        home = getattr(w, "home", None) or getattr(self, "home", None)
-        if home is not None and hasattr(home, "apply_auto_refresh_settings"):
-            return home.apply_auto_refresh_settings()
-        return 0
-
-    # ---- 需求 5：立即為 Excel 補上「數量」「箱數」欄 ----
-    def refresh_column_status(self):
-        """顯示目前 Excel 是否已有「數量／箱數／登錄時間／併箱／運送方式」欄(唯讀)。"""
-        if not self.context.excel_path:
-            self.col_status_lbl.setText("尚未選擇 Excel。")
-            self.add_col_btn.setEnabled(False)
+    def open_backup_folder(self):
+        folder = self.backup_folder()
+        if not os.path.isdir(folder):
+            QMessageBox.information(self, "尚無備份",
+                                    f"目前還沒有備份資料夾：\n{folder}")
             return
-        self.add_col_btn.setEnabled(True)
+        self._open_path(folder)
+
+    def open_db_folder(self):
+        folder = os.path.dirname(os.path.abspath(self.context.db_path))
+        if not os.path.isdir(folder):
+            QMessageBox.information(self, "資料夾不存在",
+                                    f"資料庫資料夾尚未建立：\n{folder}")
+            return
+        self._open_path(folder)
+
+    def _open_path(self, folder: str):
         try:
-            svc = self.context.make_service()
-            svc.load()
-            missing = svc.missing_all_columns()
-            svc.close()
-        except Exception as exc:
-            self.col_status_lbl.setText(f"無法讀取欄位狀態：{exc}")
-            return
-        if not missing:
-            self.col_status_lbl.setText(
-                "✓ 已有「數量」「箱數」「登錄時間」「併箱」「運送方式」欄。")
-        else:
-            self.col_status_lbl.setText(
-                "尚未有：" + "、".join(missing)
-                + "（按上方按鈕可立即補上；或儲存紀錄時，若已開啟「寫入時自動補上」也會補）")
+            os.startfile(folder)                           # noqa
+        except (OSError, AttributeError) as exc:
+            QMessageBox.warning(self, "無法開啟資料夾", str(exc))
 
-    def refresh_stamp_status(self):
-        """顯示「登錄時間」欄狀態(唯讀，不修改檔案)。"""
-        if not hasattr(self, "stamp_status_lbl"):
-            return
-        if not self.context.excel_path:
-            self.stamp_status_lbl.setText("尚未選擇 Excel。")
-            self.add_stamp_btn.setEnabled(False)
-            return
-        self.add_stamp_btn.setEnabled(True)
-        try:
-            svc = self.context.make_service()
-            svc.load()
-            col = svc.column_map.get("created_at")
-            svc.close()
-        except Exception as exc:
-            self.stamp_status_lbl.setText(f"無法讀取欄位狀態：{exc}")
-            return
-        if col:
-            self.stamp_status_lbl.setText(
-                f"✓ 已有「登錄時間」欄(第 {col} 欄)，新增時會自動寫入時間。")
-        else:
-            self.stamp_status_lbl.setText(
-                "目前 Excel 沒有「登錄時間」欄：新增時仍會在畫面顯示登錄時間，\n"
-                "但不會寫入檔案（按下方按鈕即可補上）。")
-
-    def add_created_at_column(self):
-        """按鈕：為目前 Excel 補上「登錄時間」欄(先備份)。"""
-        if not self.context.excel_path:
-            QMessageBox.information(self, "尚未選擇", "請先選擇 Excel 檔。")
-            return
-        try:
-            svc = self.context.make_service()
-            added = svc.ensure_created_at_column_in_file()
-        except ExcelLockedError as exc:
-            QMessageBox.warning(self, "Excel 被鎖定", str(exc))
-            added = []
-        except FileNotFoundError as exc:
-            QMessageBox.warning(self, "找不到檔案", str(exc))
-            added = []
-        except Exception as exc:
-            log.error("補「登錄時間」欄失敗: %s", exc)
-            QMessageBox.warning(self, "補欄失敗", str(exc))
-            added = []
-        self.reload_all()
-        self.refresh_stamp_status()
-        if added:
-            QMessageBox.information(
-                self, "完成",
-                "✓ 已補上「登錄時間」欄（在「刪除註記」左側）\n"
-                "原有欄位與資料位置完全未變動；寫入前已自動備份。")
-        else:
-            QMessageBox.information(
-                self, "無需補欄",
-                "目前 Excel 已有「登錄時間」欄，或無法寫入（請看上方狀態）。")
-
-    def ensure_optional_columns(self) -> list[str]:
-        """目前 Excel 缺「數量／箱數／登錄時間／併箱／運送方式」欄就補上(先備份)。
-
-        回傳新增的表頭清單；沒有需要補的欄位或失敗回 []。
-        """
-        if not self.context.excel_path:
-            return []
-        try:
-            svc = self.context.make_service()
-            return svc.ensure_save_columns_in_file()
-        except ExcelLockedError as exc:
-            QMessageBox.warning(self, "Excel 被鎖定", str(exc))
-        except FileNotFoundError as exc:
-            QMessageBox.warning(self, "找不到檔案", str(exc))
-        except Exception as exc:
-            log.error("自動補欄失敗: %s", exc)
-            QMessageBox.warning(self, "補欄失敗", str(exc))
-        return []
-
-    def add_optional_columns(self):
-        """按鈕：立即補欄 → 重新讀取 → 更新狀態文字。"""
-        if not self.context.excel_path:
-            QMessageBox.information(self, "尚未選擇", "請先選擇 Excel 檔。")
-            return
-        if not self.auto_col_chk.isChecked():
-            self.auto_col_chk.setChecked(True)     # 手動按了視為同意
-        added = self.ensure_optional_columns()
-        self.reload_all()
-        self.refresh_column_status()
-        if added:
-            QMessageBox.information(
-                self, "完成",
-                "✓ 已補上欄位：" + "、".join(added)
-                + "\n（原有欄位與資料位置完全未變動；寫入前已自動備份）")
-        else:
-            QMessageBox.information(
-                self, "無需補欄",
-                "目前 Excel 已有「數量／箱數／併箱／運送方式／登錄時間」欄，"
-                "或無法寫入（請看下方狀態）。")
-
-    def _theme_changed(self):
-        if self.on_theme_changed:
-            data = self.theme_combo.currentData()
-            if data:
-                self.on_theme_changed(data)
-
+    # ------------------------------------------------------------------ #
     def reload_all(self):
-        ok = self.context.reload()
-        if ok:
-            self._notify_refresh()
-
-    def _notify_refresh(self):
+        self.context.reload()
         w = self.window()
         if hasattr(w, "refresh_all_pages"):
             w.refresh_all_pages()
-
-    # ---- 開啟外部 ----
-    def open_excel(self):
-        if not self.context.excel_path:
-            QMessageBox.information(self, "尚未選擇", "請先選擇 Excel 檔。")
-            return
-        try:
-            if sys.platform.startswith("win"):
-                os.startfile(self.context.excel_path)      # noqa
-            else:
-                subprocess.Popen(["open", self.context.excel_path])
-        except OSError as exc:
-            QMessageBox.warning(self, "無法開啟", str(exc))
-
-    def open_folder(self):
-        folder = self.context.excel_path and os.path.dirname(
-            os.path.abspath(self.context.excel_path)) or os.getcwd()
-        try:
-            os.startfile(folder)                           # noqa
-        except OSError as exc:
-            QMessageBox.warning(self, "無法開啟資料夾", str(exc))
+        else:
+            self.refresh_data()

@@ -134,7 +134,8 @@ def main() -> int:
     app = QApplication.instance() or QApplication([])
     settings = SettingsManager(os.path.join(tmp, "settings.json"))
     ctx = AppContext(settings)
-    ctx.configure(xlsx, "NEW")
+    from tests._db_helpers import db_records, use_excel_as_db
+    use_excel_as_db(ctx, xlsx)      # 2026/11：樣本 Excel 匯入暫存資料庫
     assert ctx.reload(), ctx.last_error
 
     print("--- 1) helpers 日期合理性 ---")
@@ -192,13 +193,11 @@ def main() -> int:
           f"→ {stats.cards['month'].text()!r}")
 
     print("\n--- 5) 更正年份後：三頁同步 ---")
-    wb = openpyxl.load_workbook(xlsx)
-    ws = wb["NEW"]
-    for r in range(2, ws.max_row + 1):
-        c = ws.cell(row=r, column=2)
-        if isinstance(c.value, datetime) and c.value.year == 2027:
-            c.value = datetime(2026, c.value.month, c.value.day)
-    wb.save(xlsx)
+    repo = ctx.make_repository()          # 2026/11：改在資料庫更正年份
+    for rec in db_records(ctx):
+        if rec.date is not None and rec.date.year == 2027:
+            rec.date = datetime(2026, rec.date.month, rec.date.day)
+            repo.update_record(rec.record_id, rec, allow_duplicate=True)
 
     assert ctx.reload()
     home.refresh_data()

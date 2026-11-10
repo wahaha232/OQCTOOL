@@ -250,7 +250,7 @@ class EntryPage(QWidget):
         grid.addLayout(num_row, 7, 1)
 
         # 登錄時間(唯讀)：新增時自動記錄「按下儲存」的當下時間，
-        # 不必手動輸入即可在 Excel／首頁／紀錄管理看到登錄時間。
+        # 不必手動輸入即可在首頁／紀錄管理／匯出檔看到登錄時間。
         self._field_label(grid, 8, "登錄時間")
         stamp_row = QHBoxLayout()
         self.created_at_edit = QLineEdit()
@@ -555,9 +555,10 @@ class EntryPage(QWidget):
 
     def save_record(self):
         ctx = self.context
-        if not ctx.excel_path:
-            QMessageBox.warning(self, "尚未選擇 Excel",
-                                "請先到［設定］選擇 OQC 紀錄表 Excel 檔案。")
+        if not ctx.has_database():
+            QMessageBox.warning(self, "尚未建立資料庫",
+                                "請先到［設定］按「從 Excel 匯入…」"
+                                "或「建立空白資料庫」，再開始登打。")
             return
 
         rec = self._collect_record()
@@ -598,7 +599,7 @@ class EntryPage(QWidget):
                 return
             rec.company = chosen
 
-        # 關鍵字警告：在**任何 Excel 讀寫之前**比對；取消即中止本次操作
+        # 關鍵字警告：在**任何資料讀寫之前**比對；取消即中止本次操作
         # (不載入、不備份、不寫入)。多個命中已於 confirm_keyword_warnings 彙整。
         # 公司欄在此先以判別結果補齊(known 前綴先前尚未指派)，供比對使用。
         rec.company = rec.company or (det.company or "")
@@ -621,8 +622,8 @@ class EntryPage(QWidget):
                 QMessageBox.Yes | QMessageBox.No) != QMessageBox.Yes:
             return
 
-        # 驗證必填欄位／公司別(不需讀檔)。重複單號改由 repository 在
-        # 「同一次讀檔」內檢查並寫入(仍維持每次儲存只讀一次 Excel)。
+        # 驗證必填欄位／公司別(不需讀資料)。重複單號由 repository 在
+        # 同一個資料庫交易內檢查並寫入。
         result = vs.validate_for_save(rec, is_new=True)
         if result.has_error:
             QMessageBox.warning(self, "無法儲存", result.error_text())
@@ -632,7 +633,7 @@ class EntryPage(QWidget):
         if det.status == "known":
             rec.company = det.company or rec.company
         try:
-            # 補欄(#20)由儲存層在「檢查+備份」之後處理；設定值由 make_repository 帶入。
+            # 寫入前自動備份由儲存層處理(make_repository 帶入備份服務)。
             repo = ctx.make_repository()
             try:
                 repo.add_record(rec)
@@ -645,16 +646,17 @@ class EntryPage(QWidget):
                     return
                 repo.add_record(rec, allow_duplicate=True)
         except StorageReadError as exc:
-            QMessageBox.warning(self, "無法讀取 Excel",
-                                f"無法讀取 Excel：{exc}\n請確認已在［設定］選擇正確的檔案。")
+            QMessageBox.warning(self, "無法讀取資料庫",
+                                f"無法讀取資料庫：{exc}\n"
+                                "請到［設定］確認資料庫位置是否正確。")
             return
         except StorageLockedError as exc:
-            log.error("Excel 鎖定: %s", exc)
-            QMessageBox.warning(self, "無法寫入 Excel", str(exc))
+            log.error("資料庫使用中: %s", exc)
+            QMessageBox.warning(self, "暫時無法存檔", str(exc))
             return
         except RecordConflictError as exc:
-            # R3：載入後檔案被其他程式修改 → 不覆蓋，重新載入最新資料。
-            log.warning("Excel 已被修改: %s", exc)
+            # 紀錄已不存在或已變動 → 不寫入，重新載入最新資料。
+            log.warning("資料已變動: %s", exc)
             QMessageBox.warning(self, exc.title, str(exc))
             ctx.reload()
             return
@@ -662,8 +664,8 @@ class EntryPage(QWidget):
             log.error("儲存失敗: %s", exc)
             QMessageBox.critical(
                 self, "儲存錯誤",
-                "儲存失敗（你的輸入不會被清除）。\n可能原因：\n"
-                f"- Excel 檔案被開啟\n- 寫入異常：{exc}")
+                "儲存失敗（你的輸入不會被清除）。\n"
+                f"錯誤內容：{exc}")
             return
 
         ctx.reload()

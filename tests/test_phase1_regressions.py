@@ -228,152 +228,109 @@ def test_refresh_all_pages_logs_and_continues(monkeypatch):
 
 
 # --------------------------------------------------------------------- #
-# TASK 5 — AppContext.reload 例外時仍 close
+# TASK 5 — AppContext.reload(2026/11 改為 SQLite：失敗語意不變)
 # --------------------------------------------------------------------- #
-class _FakeService:
-    def __init__(self, *, fail_on=None, records=None):
-        self.fail_on = fail_on
-        self.records = records or []
-        self.sheet_name = "NEW"
-        self.closed = False
-
-    def load(self):
-        if self.fail_on == "load":
-            raise RuntimeError("load failed")
-
-    def read_all(self):
-        if self.fail_on == "read_all":
-            raise RuntimeError("read_all failed")
-        return self.records
-
-    def close(self):
-        self.closed = True
-
-
-def _ctx_with_fake(tmp_path, fake):
+def test_reload_without_database_shows_empty(tmp_path):
+    """資料庫尚未建立：reload 回 False、有提示、current_records 清空(不崩潰)。"""
     from src.ui.app_context import AppContext
-    sm = SettingsManager(str(tmp_path / "settings.json"))
-    ctx = AppContext(sm)
-    ctx.excel_path = str(tmp_path / "dummy.xlsx")
-    ctx.make_service = lambda: fake          # type: ignore[assignment]
-    return ctx
+    from tests._db_helpers import make_settings
+    ctx = AppContext(make_settings(tmp_path, str(tmp_path / "missing.db")))
+    ctx.current_records = ["sentinel"]
+    assert ctx.reload() is False
+    assert ctx.last_error
+    assert ctx.current_records == []
+    assert not os.path.exists(tmp_path / "missing.db")   # 不會自動建立
 
 
-@pytest.mark.parametrize("fail_on", ["load", "read_all"])
-def test_reload_closes_service_on_exception(tmp_path, fail_on):
-    fake = _FakeService(fail_on=fail_on)
-    ctx = _ctx_with_fake(tmp_path, fake)
+def test_reload_failure_keeps_previous_records(tmp_path):
+    """資料庫檔損毀：reload 回 False 並設 last_error，不覆蓋既有資料。"""
+    from src.ui.app_context import AppContext
+    from tests._db_helpers import make_settings
+    bad = tmp_path / "bad.db"
+    bad.write_bytes(b"not a sqlite database at all" * 50)
+    ctx = AppContext(make_settings(tmp_path, str(bad)))
     before = ["sentinel"]
     ctx.current_records = before
-
-    assert ctx.reload() is False             # 失敗語意不變
-    assert fake.closed is True               # 例外路徑仍會 close
+    assert ctx.reload() is False
     assert ctx.last_error
-    assert ctx.current_records is before     # 失敗時不覆蓋既有資料
+    assert ctx.current_records is before
 
 
-def test_reload_closes_service_on_success(tmp_path):
-    rec = OQCRecord(month=9, date=datetime(2026, 9, 8), customer="A",
-                    company="力禾", document_number="SCO-000")
-    fake = _FakeService(records=[rec])
-    ctx = _ctx_with_fake(tmp_path, fake)
-
+def test_reload_success_reads_database(tmp_path):
+    from tests._db_helpers import make_context, sample_record
+    ctx = make_context(tmp_path, [sample_record(0)])
     assert ctx.reload() is True
-    assert fake.closed is True
-    assert ctx.current_records == [rec]
+    assert ctx.last_error is None
+    assert [r.document_number for r in ctx.current_records] == ["SCO-T000"]
 
 
 # --------------------------------------------------------------------- #
 # Bug fix — 編輯既有紀錄(原無登錄時間)存檔時應補上「當下時間」
 # --------------------------------------------------------------------- #
-def test_edit_without_original_time_stamps_current_time(qapp, tmp_path, monkeypatch):
+def _patch_boxes(monkeypatch):
     from PySide6.QtWidgets import QMessageBox
-    from src.services.excel_service import ExcelService
-    from src.ui.app_context import AppContext
-    from src.ui.record_edit_dialog import RecordEditDialog
+    monkeypatch.setattr(QMessageBox, "information",
+                        staticmethod(lambda *a, **k: QMessageBox.Ok))
+    monkeypatch.setattr(QMessageBox, "warning",
+                        staticmethod(lambda *a, **k: QMessageBox.Ok))
+    monkeypatch.setattr(QMessageBox, "critical",
+                        staticmethod(lambda *a, **k: QMessageBox.Ok))
+    monkeypatch.setattr(QMessageBox, "question",
+                        staticmethod(lambda *a, **k: QMessageBox.Yes))
 
-    path = str(tmp_path / "old.xlsx")
-    _make_book_without_optional(path)              # 舊格式：無「登錄時間」欄
-    sm = SettingsManager(str(tmp_path / "settings.json"))
-    sm.set("excel_file", path)
-    sm.set("sheet_name", "NEW")
-    sm.set("auto_add_columns", True)
-    sm.save()
-    ctx = AppContext(sm)
+
+def _saved(ctx, doc):
+    from src.services.sqlite_repository import SqliteRecordRepository
+    for r in SqliteRecordRepository(ctx.db_path).list_records():
+        if r.document_number == doc:
+            return r
+    return None
+
+
+def test_edit_without_original_time_stamps_current_time(qapp, tmp_path, monkeypatch):
+    from src.ui.record_edit_dialog import RecordEditDialog
+    from tests._db_helpers import make_context, sample_record
+
+    old = sample_record(0, created_at=None)
+    ctx = make_context(tmp_path, [old])
+    # 匯入的舊資料可能沒有登錄時間：直接把資料庫欄位清空模擬
+    import sqlite3
+    conn = sqlite3.connect(ctx.db_path)
+    conn.execute("UPDATE records SET created_at = NULL")
+    conn.commit()
+    conn.close()
     assert ctx.reload() is True
     rec = ctx.current_records[0]
     assert rec.created_at is None                   # 舊列本來沒有登錄時間
 
-    monkeypatch.setattr(QMessageBox, "information",
-                        staticmethod(lambda *a, **k: QMessageBox.Ok))
-    monkeypatch.setattr(QMessageBox, "warning",
-                        staticmethod(lambda *a, **k: QMessageBox.Ok))
-    monkeypatch.setattr(QMessageBox, "critical",
-                        staticmethod(lambda *a, **k: QMessageBox.Ok))
-    monkeypatch.setattr(QMessageBox, "question",
-                        staticmethod(lambda *a, **k: QMessageBox.Yes))
-
+    _patch_boxes(monkeypatch)
     dlg = RecordEditDialog(rec, ctx)
     dlg._validate_and_accept()                       # 模擬按「儲存」
 
-    check = ExcelService(path, "NEW")
-    check.load()
-    hit = check.find_by_document(rec.document_number)
+    hit = _saved(ctx, rec.document_number)
     assert hit is not None
     assert hit.created_at is not None                # 修正前為 None(空白)
     delta = abs((datetime.now() - hit.created_at).total_seconds())
     assert delta < 120, f"登錄時間應為現在，實際差 {delta:.0f}s"
-    check.close()
 
 
 def _edit_has_time_row(qapp, tmp_path, monkeypatch, manual_text=None):
-    """建立已有登錄時間(2020/01/02 03:04:05)的列並以編輯視窗存檔，回傳存檔後紀錄。"""
-    from PySide6.QtWidgets import QMessageBox
-    from src.services.excel_service import ExcelService
-    from src.ui.app_context import AppContext
+    """建立已有登錄時間(2020/01/02 03:04:05)的紀錄並以編輯視窗存檔，回傳存檔後紀錄。"""
     from src.ui.record_edit_dialog import RecordEditDialog
+    from tests._db_helpers import make_context, sample_record
 
-    import openpyxl
-    path = str(tmp_path / "has_time.xlsx")
-    wb = openpyxl.Workbook()
-    ws = wb.active
-    ws.title = "NEW"
-    ws.append(["月份", "日期", "客戶名稱", "公司", "出通單號", "出口/國內",
-               "報告類型(1紙本/2電子)", "數量", "箱數", "登錄時間", "刪除註記"])
-    ws.append([9, datetime(2026, 9, 8), "晶睿", "力禾", "SCO-TIME-1", "出口", "1",
-               100, 2, datetime(2020, 1, 2, 3, 4, 5), None])
-    wb.save(path)
-    wb.close()
-
-    sm = SettingsManager(str(tmp_path / "settings.json"))
-    sm.set("excel_file", path)
-    sm.set("sheet_name", "NEW")
-    sm.set("auto_add_columns", True)
-    sm.save()
-    ctx = AppContext(sm)
-    assert ctx.reload() is True
+    ctx = make_context(tmp_path, [sample_record(
+        0, document_number="SCO-TIME-1", quantity=100, box_count=2,
+        created_at=datetime(2020, 1, 2, 3, 4, 5))])
     rec = ctx.current_records[0]
     assert rec.created_at == datetime(2020, 1, 2, 3, 4, 5)
 
-    monkeypatch.setattr(QMessageBox, "information",
-                        staticmethod(lambda *a, **k: QMessageBox.Ok))
-    monkeypatch.setattr(QMessageBox, "warning",
-                        staticmethod(lambda *a, **k: QMessageBox.Ok))
-    monkeypatch.setattr(QMessageBox, "critical",
-                        staticmethod(lambda *a, **k: QMessageBox.Ok))
-    monkeypatch.setattr(QMessageBox, "question",
-                        staticmethod(lambda *a, **k: QMessageBox.Yes))
-
+    _patch_boxes(monkeypatch)
     dlg = RecordEditDialog(rec, ctx)
     if manual_text is not None:
         dlg.created_at_edit.setText(manual_text)
     dlg._validate_and_accept()
-
-    check = ExcelService(path, "NEW")
-    check.load()
-    hit = check.find_by_document("SCO-TIME-1")
-    check.close()
-    return hit
+    return _saved(ctx, "SCO-TIME-1")
 
 
 def test_edit_unchanged_time_updates_to_save_time(qapp, tmp_path, monkeypatch):

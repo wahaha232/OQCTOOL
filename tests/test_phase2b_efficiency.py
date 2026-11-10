@@ -1,12 +1,12 @@
-"""Phase 2B — Excel I/O 精簡 回歸測試(方案 A~D)。
+"""Phase 2B — 讀寫精簡 回歸測試(方案 A~D)。
 
-涵蓋：
-  方案 A  RecordsPage.refresh_from_cache() 不重讀 Excel；MainWindow 優先使用它
-  方案 D  delete 成功／mismatch 路徑改以快取重繪
-  方案 B  SettingsPage.refresh_data() 只載入 Excel 一次；load_sheets() 會關閉
-  方案 C  RecordEditDialog 編輯流程只使用單一 service，且 R3 仍生效
+2026/11 DB 遷移後改為對 SQLite 版測試同樣的行為：
+  方案 A  RecordsPage.refresh_data() 只用快取、不重讀；reload_data() 讀一次並更新快取
+  方案 B  SettingsPage.refresh_data() 不讀取全部紀錄(只查資料庫狀態)
+  方案 C  RecordEditDialog 編輯只寫入一次；紀錄已被刪除時擋下、不覆蓋
+(原「load_sheets 會關閉 workbook」測試隨 Excel 工作表選單移除而刪除。)
 
-全程使用 temporary Excel，不觸碰正式資料。
+全程使用暫存資料庫，不觸碰正式資料。
 """
 import os
 import sys
@@ -21,50 +21,13 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from src.models.oqc_record import OQCRecord               # noqa: E402
-
-HEADERS = ["月份", "日期", "客戶名稱", "公司", "出通單號", "出口/國內",
-           "報告類型(1紙本/2電子)", "刪除註記", "數量", "箱數", "登錄時間"]
+from tests._db_helpers import make_context, sample_record  # noqa: E402
 
 
 @pytest.fixture(scope="module")
 def qapp():
     from PySide6.QtWidgets import QApplication
     return QApplication.instance() or QApplication([])
-
-
-def _make_book(path, docs):
-    import openpyxl
-    wb = openpyxl.Workbook()
-    ws = wb.active
-    ws.title = "NEW"
-    ws.append(HEADERS)
-    for i, doc in enumerate(docs):
-        ws.append([9, datetime(2026, 9, 8), f"客戶{i}", "力禾", doc,
-                   "出口", "1", None, 1000 + i, i, datetime(2026, 9, 8, 9, 0, i)])
-    wb.save(path)
-    wb.close()
-
-
-def _settings(tmp_path, xlsx):
-    from src.utils.settings_manager import SettingsManager
-    sm = SettingsManager(str(tmp_path / "settings.json"))
-    sm.set("excel_file", xlsx)
-    sm.set("sheet_name", "NEW")
-    sm.save()
-    return sm
-
-
-def _count_load_workbook(monkeypatch):
-    import openpyxl
-    counter = {"n": 0}
-    orig = openpyxl.load_workbook
-
-    def wrapper(*a, **k):
-        counter["n"] += 1
-        return orig(*a, **k)
-
-    monkeypatch.setattr(openpyxl, "load_workbook", wrapper)
-    return counter
 
 
 def _patch_dialogs(monkeypatch):
@@ -91,9 +54,10 @@ def test_records_refresh_data_uses_cache_without_reading(qapp):
                       company="力垣", document_number="SCO-2", quantity=2000)]
 
     def boom():
-        raise AssertionError("refresh_data 不應呼叫 make_service()")
+        raise AssertionError("refresh_data 不應讀取資料庫")
 
-    ctx = SimpleNamespace(current_records=recs, excel_path="x", make_service=boom)
+    ctx = SimpleNamespace(current_records=recs, has_database=lambda: True,
+                          make_repository=boom)
     page = RecordsPage(ctx)
     page.refresh_data()
     assert page.table.rowCount() == 2
@@ -104,30 +68,15 @@ def test_records_reload_data_reads_and_updates_cache(qapp):
 
     recs = [OQCRecord(month=9, date=datetime(2026, 9, 8), customer="A",
                       company="力禾", document_number="SCO-1", quantity=1000)]
-
-    class _Svc:
-        def load(self):
-            return None
-
-        def read_all(self):
-            return list(recs)
-
-        def close(self):
-            return None
-
     called = {"n": 0}
 
-    def make_service():
-        called["n"] += 1
-        return _Svc()
+    class _Repo:
+        def list_records(self):
+            called["n"] += 1
+            return list(recs)
 
-    # 2026/11(DB 遷移)：UI 改經由 make_repository() 讀取；
-    # 仍以同一個 make_service 為底，驗證「呼叫一次、更新快取」的預期不變。
-    from src.services.record_repository import ExcelRecordRepository
-    ctx = SimpleNamespace(current_records=[], excel_path="x",
-                          make_service=make_service,
-                          make_repository=lambda: ExcelRecordRepository(
-                              make_service))
+    ctx = SimpleNamespace(current_records=[], has_database=lambda: True,
+                          make_repository=_Repo)
     page = RecordsPage(ctx)
     page.reload_data()
     assert called["n"] == 1
@@ -150,98 +99,70 @@ def test_refresh_all_pages_calls_refresh_data_only(monkeypatch):
 # --------------------------------------------------------------------- #
 # 方案 B
 # --------------------------------------------------------------------- #
-def test_settings_refresh_data_loads_workbook_once(qapp, tmp_path, monkeypatch):
-    xlsx = str(tmp_path / "s.xlsx")
-    _make_book(xlsx, ["SCO-1"])
-    from src.ui.app_context import AppContext
+def test_settings_refresh_data_does_not_read_records(qapp, tmp_path, monkeypatch):
+    from src.services.sqlite_repository import SqliteRecordRepository
     from src.ui.settings_page import SettingsPage
 
-    counter = _count_load_workbook(monkeypatch)
-    sm = _settings(tmp_path, xlsx)
-    page = SettingsPage(AppContext(sm))
-    counter["n"] = 0                        # 排除建構期間
+    ctx = make_context(tmp_path, [sample_record(0)])
+    page = SettingsPage(ctx)
+    counter = {"n": 0}
+    orig = SqliteRecordRepository.list_records
+
+    def wrapper(self):
+        counter["n"] += 1
+        return orig(self)
+
+    monkeypatch.setattr(SqliteRecordRepository, "list_records", wrapper)
     page.refresh_data()
-    assert counter["n"] == 1, f"refresh_data 應只載入一次，實際 {counter['n']}"
-
-
-def test_settings_load_sheets_closes_service(qapp, tmp_path, monkeypatch):
-    xlsx = str(tmp_path / "s.xlsx")
-    _make_book(xlsx, ["SCO-1"])
-    from src.services.excel_service import ExcelService
-    from src.ui.app_context import AppContext
-    from src.ui.settings_page import SettingsPage
-
-    closed = {"n": 0}
-    orig_close = ExcelService.close
-
-    def tracked(self):
-        closed["n"] += 1
-        return orig_close(self)
-
-    monkeypatch.setattr(ExcelService, "close", tracked)
-    sm = _settings(tmp_path, xlsx)
-    page = SettingsPage(AppContext(sm))
-    page.load_sheets()
-    assert closed["n"] >= 1                 # 不再洩漏 workbook
+    assert counter["n"] == 0, f"refresh_data 不應讀全部紀錄，實際 {counter['n']}"
+    assert "共 1 筆" in page.db_status_lbl.text()
 
 
 # --------------------------------------------------------------------- #
 # 方案 C
 # --------------------------------------------------------------------- #
-def _edit_env(tmp_path, monkeypatch):
-    xlsx = str(tmp_path / "e.xlsx")
-    _make_book(xlsx, ["SCO-EDIT-1", "SCO-EDIT-2"])
-    from src.services.excel_service import ExcelService
-    svc = ExcelService(xlsx, "NEW")
-    svc.load()
-    rec = svc.find_by_document("SCO-EDIT-1")
-    svc.close()
-    from src.ui.app_context import AppContext
-    ctx = AppContext(_settings(tmp_path, xlsx))
-    ctx.reload()
-    return xlsx, ctx, rec
-
-
-def test_edit_uses_single_load(qapp, tmp_path, monkeypatch):
+def test_edit_writes_once(qapp, tmp_path, monkeypatch):
+    from src.services.sqlite_repository import SqliteRecordRepository
     from src.ui.record_edit_dialog import RecordEditDialog
 
     _patch_dialogs(monkeypatch)
-    xlsx, ctx, rec = _edit_env(tmp_path, monkeypatch)
-    counter = _count_load_workbook(monkeypatch)
+    ctx = make_context(tmp_path, [sample_record(0, document_number="SCO-EDIT-1"),
+                                  sample_record(1, document_number="SCO-EDIT-2")])
+    rec = ctx.current_records[0]
+    counter = {"n": 0}
+    orig = SqliteRecordRepository.update_record
 
+    def wrapper(self, *a, **k):
+        counter["n"] += 1
+        return orig(self, *a, **k)
+
+    monkeypatch.setattr(SqliteRecordRepository, "update_record", wrapper)
     dlg = RecordEditDialog(rec, ctx)
-    counter["n"] = 0
+    dlg.customer_edit.setText("客戶甲")
     dlg._validate_and_accept()
-    # 1 = 對話框單一 service 的 load；1 = 結束後 context.reload()。舊流程為 3。
-    assert counter["n"] == 2, f"編輯應載入 2 次(含 reload)，實際 {counter['n']}"
+    assert counter["n"] == 1, f"編輯應只寫入一次，實際 {counter['n']}"
+    assert any(r.customer == "客戶甲" for r in ctx.current_records)
 
 
-def test_edit_r3_blocks_write_when_file_changes(qapp, tmp_path, monkeypatch):
-    from src.services.excel_service import ExcelService
+def test_edit_blocked_when_record_deleted_meanwhile(qapp, tmp_path, monkeypatch):
+    """原 R3(Excel 被外部修改)的資料庫版：編輯期間紀錄已被刪除 → 擋下不寫入。"""
+    from src.services.sqlite_repository import SqliteRecordRepository
     from src.ui.record_edit_dialog import RecordEditDialog
 
     _patch_dialogs(monkeypatch)
-    xlsx, ctx, rec = _edit_env(tmp_path, monkeypatch)
-    before = os.path.getsize(xlsx)
-
-    # 在 load 後、update_record 前模擬外部修改(改 mtime)→ R3 應擋下寫入
-    orig_ensure = ExcelService.ensure_save_columns
-
-    def touch_after(self):
-        out = orig_ensure(self)
-        st = os.stat(xlsx)
-        os.utime(xlsx, (st.st_atime, st.st_mtime + 100))
-        return out
-
-    monkeypatch.setattr(ExcelService, "ensure_save_columns", touch_after)
+    ctx = make_context(tmp_path, [sample_record(0, document_number="SCO-EDIT-1"),
+                                  sample_record(1, document_number="SCO-EDIT-2")])
+    rec = ctx.current_records[0]
+    dlg = RecordEditDialog(rec, ctx)
+    SqliteRecordRepository(ctx.db_path).soft_delete_record(rec.record_id)
 
     accepted = {"n": 0}
     monkeypatch.setattr(RecordEditDialog, "accept",
                         lambda self: accepted.__setitem__("n", accepted["n"] + 1))
-
-    dlg = RecordEditDialog(rec, ctx)
+    dlg.customer_edit.setText("客戶乙")
     dlg._validate_and_accept()             # 不得拋出例外
 
-    assert accepted["n"] == 0              # R3 擋下 → 未 accept
-    # 內容未被覆蓋(僅 mtime 被動過，檔案大小不變)
-    assert os.path.getsize(xlsx) == before
+    assert accepted["n"] == 0              # 擋下 → 未 accept
+    left = SqliteRecordRepository(ctx.db_path).list_records()
+    assert [r.document_number for r in left] == ["SCO-EDIT-2"]
+    assert all(r.customer != "客戶乙" for r in left)

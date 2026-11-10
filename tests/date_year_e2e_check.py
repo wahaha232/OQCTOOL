@@ -61,7 +61,8 @@ def main() -> int:
     make_workbook(xlsx)
 
     ctx = AppContext(SettingsManager(os.path.join(tmp, "settings.json")))
-    ctx.configure(xlsx, "NEW")
+    from tests._db_helpers import db_records, use_excel_as_db
+    use_excel_as_db(ctx, xlsx)      # 2026/11：樣本 Excel 匯入暫存資料庫
     assert ctx.reload(), ctx.last_error
 
     page = EntryPage(ctx)
@@ -110,16 +111,14 @@ def main() -> int:
         return 1
     print("  [OK ] 存檔成功")
 
-    wb = openpyxl.load_workbook(xlsx)
-    ws = wb["NEW"]
-    row = ws.max_row
-    cell = ws.cell(row=row, column=2).value
-    print(f"  Excel 第 {row} 列日期 = {cell}")
+    last = db_records(ctx)[-1]
+    cell = last.date
+    print(f"  資料庫最後一筆(#{last.record_id})日期 = {cell}")
     year = getattr(cell, "year", None)
     if year != today.year:
-        print(f"  [BAD] Excel 年份為 {year}，應為 {today.year}")
+        print(f"  [BAD] 資料庫年份為 {year}，應為 {today.year}")
         return 1
-    print("  [OK ] Excel 年份正確，未再寫入錯誤年份")
+    print("  [OK ] 資料庫年份正確，未再寫入錯誤年份")
 
     # 首頁應統計到這一筆
     from src.ui.home_page import RANGE_INDEX_TODAY, HomePage

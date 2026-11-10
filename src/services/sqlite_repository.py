@@ -382,6 +382,22 @@ class SqliteRecordRepository(RecordRepository):
                 seen.append(name)
         return seen
 
+    def list_export_rows(self, include_deleted: bool = False) -> list:
+        """匯出 Excel 用：紀錄＋刪除註記＋報告類型原文(依紀錄編號排序)。"""
+        from src.services.excel_exporter import ExportRow
+        sql = "SELECT * FROM records"
+        if not include_deleted:
+            sql += " WHERE deleted = 0"
+        conn = self._open()
+        try:
+            rows = conn.execute(sql + " ORDER BY id").fetchall()
+        finally:
+            conn.close()
+        return [ExportRow(record=row_to_record(r), deleted=bool(r["deleted"]),
+                          deleted_note=r["deleted_note"] or "",
+                          report_type_raw=r["report_type_raw"] or "")
+                for r in rows]
+
     def get_record(self, record_id: int) -> OQCRecord | None:
         """依紀錄編號取得一筆(含已刪除者回 None)。"""
         conn = self._open()

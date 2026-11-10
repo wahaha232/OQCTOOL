@@ -22,7 +22,6 @@ if "QT_QPA_PLATFORM" not in os.environ:
 
 from PySide6.QtWidgets import QApplication          # noqa: E402
 
-from src.services.excel_service import ExcelService  # noqa: E402
 from src.ui.app_context import AppContext           # noqa: E402
 from src.ui.entry_page import EntryPage             # noqa: E402
 from src.ui.home_page import HomePage               # noqa: E402
@@ -122,20 +121,18 @@ def main() -> int:
     sm.save()
 
     ctx = AppContext(sm)
-    ctx.reload()
+    from tests._db_helpers import db_records, use_excel_as_db
+    use_excel_as_db(ctx, xlsx)      # 2026/11：樣本 Excel 匯入暫存資料庫
 
     # --- 2) 資料層仍是完整整數 ---
-    svc = ExcelService(xlsx, "NEW")
-    svc.load()
-    raw = {r.document_number: int(r.quantity) for r in svc.read_all()}
-    svc.close()
+    raw = {r.document_number: int(r.quantity) for r in db_records(ctx)}
     expect = {"SCO-001": 2000, "SCO-002": 4500,
               "SCO-003": 3_000_000, "SCO-004": 250}
     if raw == expect:
-        print("  [OK ] Excel 讀出仍為完整整數", raw)
+        print("  [OK ] 資料庫讀出仍為完整整數", raw)
     else:
         failures += 1
-        print("  [BAD] Excel 值不符", raw)
+        print("  [BAD] 資料庫值不符", raw)
     return _rest(ctx, xlsx, failures)
 
 
@@ -266,27 +263,20 @@ def _rest2(ctx, failures: int) -> int:
         failures += 1
         print("  [BAD] 編輯對話框提示", dlg.quantity_hint.text())
 
-    # --- 8) 寫入 Excel 仍為原始整數(直接走 ExcelService，避開 GUI 彈窗) ---
-    from src.models.oqc_record import OQCRecord
-    from src.services.excel_service import ExcelService
+    # --- 8) 寫入資料庫仍為原始整數(直接走 repository，避開 GUI 彈窗) ---
+    from tests._db_helpers import db_records
     rec2 = rec
     rec2.document_number = "SCO-K-0001"
     rec2.quantity = 3_000_000
     rec2.box_count = 9
-    svc2 = ExcelService(ctx.excel_path, ctx.sheet_name)
-    svc2.load()
-    svc2.add_record(rec2)
-    svc2.close()
-    svc3 = ExcelService(ctx.excel_path, ctx.sheet_name)
-    svc3.load()
-    hit = [r for r in svc3.read_all() if r.document_number == "SCO-K-0001"]
-    svc3.close()
+    ctx.make_repository().add_record(rec2)
+    hit = [r for r in db_records(ctx) if r.document_number == "SCO-K-0001"]
     if hit and hit[0].quantity == 3_000_000 and hit[0].box_count == 9:
-        print(f"  [OK ] 存檔後 Excel 值仍為整數 → "
+        print(f"  [OK ] 存檔後資料庫值仍為整數 → "
               f"{hit[0].quantity:,} / {hit[0].box_count}")
     else:
         failures += 1
-        print("  [BAD] Excel 寫入值",
+        print("  [BAD] 資料庫寫入值",
               (hit[0].quantity, hit[0].box_count) if hit else "(找不到)")
 
     if failures:

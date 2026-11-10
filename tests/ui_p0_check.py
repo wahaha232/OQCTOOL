@@ -75,7 +75,8 @@ def main():
     app = QApplication.instance() or QApplication([])
     settings = SettingsManager(os.path.join(tmp, "settings.json"))
     ctx = AppContext(settings)
-    ctx.configure(xlsx, "NEW")
+    from tests._db_helpers import use_excel_as_db
+    use_excel_as_db(ctx, xlsx)      # 2026/11：樣本 Excel 匯入暫存資料庫
     assert ctx.reload(), ctx.last_error
 
     home = HomePage(ctx)
@@ -90,8 +91,8 @@ def main():
           f"日期欄有最小寬度避免截斷 = {home.date_edit.minimumWidth()}")
     check(home.range_combo.minimumWidth() >= 100,
           f"範圍選單有最小寬度 = {home.range_combo.minimumWidth()}")
-    check(hasattr(home, "status_lbl") and hasattr(home, "auto_lbl"),
-          "狀態文字(狀態/自動刷新)仍存在")
+    check(hasattr(home, "status_lbl") and not hasattr(home, "auto_lbl"),
+          "狀態文字仍存在；自動刷新標籤已移除(2026/11)")
     check(hasattr(home, "update_lbl"), "有「最後更新」標籤(P0-9)")
     check(home.date_edit.isEnabled(), "範圍=當日時日期可編輯")
     home.range_combo.setCurrentIndex(RANGE_INDEX_ALL)

@@ -22,7 +22,7 @@ def _install_excepthook() -> None:
     def _hook(exc_type, exc, tb):
         _log.error("未捕捉例外: %s", exc, exc_info=(exc_type, exc, tb))
         try:
-            from PySide6.QtWidgets import QApplication, QMessageBox
+            from PySide6.QtWidgets import QApplication
             if QApplication.instance() is not None:
                 QMessageBox.critical(
                     None, "程式發生錯誤",
@@ -56,19 +56,15 @@ def run() -> int:
 
     window = MainWindow(context)
 
-    # 若已設定 Excel 則自動載入並切至登打入本；否則提示選擇
-    if context.excel_path and os.path.exists(context.excel_path):
-        context.reload()
-    else:
+    # 讀取資料庫(不存在時各頁顯示「尚無資料」，不會崩潰)
+    context.reload()
+    if not context.has_database():
         window.switch_page(4)     # 直接前往［設定］
     window.refresh_all_pages()
     window.show()
 
-    # 找不到 Excel 時的提示
-    if not context.excel_path:
-        QMessageBox.information(
-            window, "歡迎",
-            "請先於［設定］選擇 OQC 紀錄表 Excel 檔案，即可開始使用。")
+    # 首次啟動：資料庫不存在 → 說明並引導從 Excel 匯入(可選稍後再說)
+    window.offer_first_run_setup()
 
     return app.exec()
 

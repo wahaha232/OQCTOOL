@@ -77,7 +77,8 @@ def main():
     app = QApplication.instance() or QApplication([])
     settings = SettingsManager(os.path.join(tmp, "settings.json"))
     ctx = AppContext(settings)
-    ctx.configure(xlsx, "NEW")
+    from tests._db_helpers import use_excel_as_db
+    use_excel_as_db(ctx, xlsx)      # 2026/11：樣本 Excel 匯入暫存資料庫
     assert ctx.reload(), ctx.last_error
     total_recs = len(ctx.current_records)
 
@@ -122,21 +123,15 @@ def main():
           f"「本月」統計 = {home.data_labels['range'].text()} (期望 {len(wm)})")
     check(home._month_span == span, f"本月區間天數 = {home._month_span}")
 
-    print("--- 2) 自動刷新狀態(P1-2) ---")
-    check(hasattr(home, "auto_lbl"), "自動刷新狀態標籤存在")
-    home.apply_auto_refresh_settings()
-    check(home.auto_lbl.text() == "自動刷新：關",
-          f"未啟用時顯示 = {home.auto_lbl.text()!r}")
-    # 啟用(不改動既有間隔設定語意，只驗證顯示)
+    print("--- 2) 自動刷新已移除(2026/11 改用資料庫) ---")
+    check(not hasattr(home, "auto_lbl"), "首頁不再有自動刷新狀態標籤")
+    check(not hasattr(home, "_auto_timer"), "首頁不再有自動刷新計時器")
+    # 舊設定檔留有 auto_refresh 鍵也不影響
     home.context.settings.set("auto_refresh_enabled", True)
     home.context.settings.set("auto_refresh_secs", 30)
-    home.apply_auto_refresh_settings()
-    check("30" in home.auto_lbl.text(), f"啟用後顯示 = {home.auto_lbl.text()!r}")
-    check(home._auto_refresh_secs() == 30,
-          f"間隔沿用設定值 = {home._auto_refresh_secs()}")
+    home.refresh_data()
+    check(not hasattr(home, "_auto_timer"), "舊設定鍵被忽略，不會啟動自動刷新")
     home.context.settings.set("auto_refresh_enabled", False)
-    home.apply_auto_refresh_settings()
-    check(not home._auto_timer.isActive(), "關閉後計時器停止")
 
     print("--- 3) 排序(P1-3) ---")
     home.range_combo.setCurrentIndex(3)

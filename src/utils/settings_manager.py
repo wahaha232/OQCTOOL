@@ -1,8 +1,8 @@
 """
 SettingsManager
 ===============
-讀寫 config/settings.json(提示詞 §35/§44)。集中管理 Excel 路徑、工作表、主題。
-不會把正式資料另存 DB：此檔僅為 UI 偏好與檔案路徑。
+讀寫 config/settings.json(提示詞 §35/§44)。集中管理資料庫路徑、主題等偏好。
+此檔僅為 UI 偏好與檔案路徑；正式資料存在內建 SQLite 資料庫(db_file)。
 """
 from __future__ import annotations
 
@@ -91,15 +91,15 @@ def default_db_path() -> str:
     return os.path.join(local, APP_DIR_NAME, DEFAULT_DATA_DIR_NAME,
                         DEFAULT_DB_FILE_NAME)
 
+# 舊版設定鍵(讀到時忽略，不會出錯)：auto_refresh_enabled、auto_refresh_secs
+# (首頁自動刷新，改用資料庫後移除)、auto_add_columns(Excel 自動補欄)。
 DEFAULTS = {
-    "excel_file": "",
-    "sheet_name": "NEW",
+    "db_file": "",                   # 資料庫路徑(空白 = default_db_path())
+    "excel_file": "",                # 只供「從 Excel 匯入」預帶來源路徑
+    "sheet_name": "NEW",             # 同上：匯入來源工作表
     "backup_dir": "",
     "keep_backups": 30,
     "theme": "light",
-    "auto_refresh_enabled": False,   # 首頁自動刷新(讀取 Excel)
-    "auto_refresh_secs": 60,         # 自動刷新間隔秒數(0=不自動)
-    "auto_add_columns": True,        # 寫入前自動補「數量／箱數」欄
     "keyword_warning_enabled": True, # 關鍵字警告總開關(規則清單為空時無影響)
     "keyword_warnings": [],          # 關鍵字警告規則清單(list[dict])，見 keyword_service
 }
@@ -144,9 +144,8 @@ class SettingsManager:
         任何中斷都只會影響暫存檔，正式檔永遠是完整可解析的 JSON。
 
         為什麼要跳過未變更的存檔：
-        `AppContext.reload()` 於每次自動刷新 tick 都會呼叫 save()，
-        但大多數字串內容根本沒變；每次 tick 都寫檔只是白白磨損磁碟與
-        製造 I/O。內容相同時直接回 False（代表「未寫入」）。
+        設定頁「變更即存檔」與主題切換可能重複呼叫 save()，
+        內容沒變時寫檔只是白白磨損磁碟與製造 I/O。內容相同時直接回 False（代表「未寫入」）。
 
         回傳 True = 有實際寫入；False = 內容未變、略過。
         """
@@ -197,6 +196,25 @@ class SettingsManager:
 
     def set(self, key: str, value):
         self.data[key] = value
+
+    def set_and_save(self, key: str, value) -> bool:
+        """設定單一值並立即存檔(設定頁「變更即生效」用)。
+
+        值沒有變 → 不寫檔、回 True；存檔失敗 → 還原成原本的值並回 False，
+        讓呼叫端把畫面控制項也還原成實際生效的值。
+        """
+        missing = key not in self.data
+        old = self.data.get(key)
+        self.data[key] = value
+        if self._serialize() == self._saved_snapshot:
+            return True
+        if self.save():
+            return True
+        if missing:
+            self.data.pop(key, None)
+        else:
+            self.data[key] = old
+        return False
 
     @staticmethod
     def suggest_excel_path() -> list[str]:

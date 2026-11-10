@@ -3,15 +3,15 @@
 顯示指定日期區間的統計卡片與該區間內的紀錄。
 
 新增(2026/09)：
-  1. 刷新功能：重新讀取 Excel，並自動以「系統當天」為區間結束日、
+  1. 刷新功能：重新讀取資料，並自動以「系統當天」為區間結束日、
      範圍切到「當日」，也就是刷新即讀取「今天的紀錄」。
-  2. 最近日期：可一鍵跳到 Excel 內最新紀錄日期(維持原本行為的次要按鈕)。
+  2. 最近日期：可一鍵跳到資料內最新紀錄日期(維持原本行為的次要按鈕)。
   3. 指定讀取日期：可自選區間結束日(搭配往前天數)，只統計/顯示該區間資料。
   4. 列表最多顯示 30 筆(統計卡片仍以整個區間為準)。
-  5. 自動刷新(2026/09 需求 6)：可於［設定］設定間隔秒數，時間到自動重新
-     讀取 Excel；若 Excel 被鎖定/暫時讀不到，只提示狀態、不會中斷操作，
-     且「不會」重設使用者目前選的日期區間與範圍。
-統計與列表皆只取「所選日期區間」內的紀錄，不會寫入 Excel。
+  5. (2026/11 移除)自動刷新：原本定時重讀 Excel 以發現外部修改；改用內建
+     資料庫後只有本程式會寫入，存檔/編輯/刪除後由 refresh_data_pages 即時更新，
+     已不需要。跨日換日由 showEvent 與主視窗的跨日計時器負責。
+統計與列表皆只取「所選日期區間」內的紀錄，不會寫入資料。
 
 介面最佳化(2026/09/23 P0)：
   - 日期/範圍控制區重排：日期範圍 / 快捷範圍 / 動作為主，狀態為輔。
@@ -51,8 +51,6 @@ DEFAULT_RANGE_START = 1        # 預設顯示「近 7 天」
 RANGE_INDEX_TODAY = 0          # 「當日」在 RANGE_OPTIONS 的索引
 RANGE_INDEX_ALL = 3            # 「全部」在 RANGE_OPTIONS 的索引
 MAX_TABLE_ROWS = 30            # 列表最多顯示筆數(僅影響顯示，統計仍為全部)
-MIN_AUTO_REFRESH_SECS = 5      # 自動刷新最短間隔(避免過度讀檔)
-DEFAULT_AUTO_REFRESH_SECS = 60 # 設定頁預設值(與 settings DEFAULTS 一致)
 
 # P1-5：分頁(僅首頁列表；統計卡片仍以整個區間為準，不受分頁影響)
 PAGE_SIZE = 30
@@ -99,9 +97,8 @@ class HomePage(QWidget):
         super().__init__(parent)
         self.context = context
         self._end_date: date | None = None     # 目前區間結束日
-        self._latest_date: date | None = None  # Excel 內最新紀錄日期
+        self._latest_date: date | None = None  # 資料內最新紀錄日期
         self._last_refresh: datetime | None = None   # 上次成功讀取時間
-        self._auto_warned = False              # 自動刷新失敗只提示一次
         self._page = 0                         # P1-5：目前分頁(0-based)
         self._sort_col = None                  # P1-3：目前排序欄
         self._sort_desc = False                # P1-3：是否遞減
@@ -109,10 +106,9 @@ class HomePage(QWidget):
         self._range_raw = []                   # 目前區間未搜尋前的資料
         self._range_rows = []                  # 搜尋/排序後要顯示的資料
         self._pager_wanted = False             # P1-5：分頁列是否應顯示
-        self._today_marker = date.today()      # 跨日偵測(自動刷新／回到首頁時)
+        self._today_marker = date.today()      # 跨日偵測(回到首頁／主視窗跨日計時器)
         self._build()
         self._install_shortcuts()
-        self._setup_auto_refresh()
         self._sync_date_enabled()
 
     # ------------------------------------------------------------------ #
@@ -162,7 +158,7 @@ class HomePage(QWidget):
         setup_table(self.table, mono_columns=MONO_COLS,
                     center_columns=CENTER_COLS, right_columns=RIGHT_COLS,
                     row_height=26, stretch_last=False)
-        # P1-3：點表頭排序(UI 層排序，重用既有資料順序，不動 Excel)
+        # P1-3：點表頭排序(UI 層排序，重用既有資料順序，不動資料)
         hh = self.table.horizontalHeader()
         hh.setSectionsClickable(True)
         hh.setSortIndicatorShown(True)
@@ -244,13 +240,13 @@ class HomePage(QWidget):
         self.btn_refresh = QPushButton("↻ 刷新(&F5)")
         self.btn_refresh.setObjectName("Primary")
         self.btn_refresh.setToolTip(
-            "重新讀取 Excel，並以系統今日為結束日，只看「今天的紀錄」。")
+            "重新讀取資料，並以系統今日為結束日，只看「今天的紀錄」。")
         self.btn_refresh.clicked.connect(self.refresh_today)
         row.addWidget(self.btn_refresh)
 
         self.btn_latest = QPushButton("最近日期")
         self.btn_latest.setToolTip(
-            "重新讀取 Excel，並跳到資料中「最近的日期」，方便查看最後登打的紀錄。")
+            "重新讀取資料，並跳到資料中「最近的日期」，方便查看最後登打的紀錄。")
         self.btn_latest.clicked.connect(self.refresh_latest)
         row.addWidget(self.btn_latest)
 
@@ -277,9 +273,6 @@ class HomePage(QWidget):
         self.update_lbl.setObjectName("Hint")
         info.addWidget(self.update_lbl)
         info.addStretch(1)
-        self.auto_lbl = QLabel("")
-        self.auto_lbl.setObjectName("Hint")
-        info.addWidget(self.auto_lbl)
         self.status_lbl = QLabel("")
         self.status_lbl.setObjectName("Hint")
         info.addWidget(self.status_lbl)
@@ -374,43 +367,6 @@ class HomePage(QWidget):
         self._refresh_view()
 
     # ------------------------------------------------------------------ #
-    # 自動刷新(需求 6：間隔由［設定］頁決定)
-    # ------------------------------------------------------------------ #
-    def _setup_auto_refresh(self):
-        """建立計時器，並依目前設定啟動(預設關閉＝維持原手動刷新行為)。"""
-        self._auto_timer = QTimer(self)
-        self._auto_timer.setTimerType(Qt.CoarseTimer)
-        self._auto_timer.timeout.connect(self._on_auto_tick)
-        self.apply_auto_refresh_settings()
-
-    def apply_auto_refresh_settings(self):
-        """重新讀取設定並套用自動刷新(設定頁按「套用並存檔」後會呼叫)。
-
-        回傳實際使用的間隔秒數(0 = 未啟用)。設定值 < 最短間隔時以最短間隔計。
-        """
-        settings = self.context.settings
-        enabled = settings.get_bool("auto_refresh_enabled", False)
-        secs = settings.get_int("auto_refresh_secs", DEFAULT_AUTO_REFRESH_SECS)
-        if secs < MIN_AUTO_REFRESH_SECS:
-            secs = DEFAULT_AUTO_REFRESH_SECS
-        self._auto_secs = secs if enabled else 0
-        if self._auto_secs:
-            self._auto_timer.start(self._auto_secs * 1000)
-            log.info("首頁自動刷新已啟用：每 %d 秒", self._auto_secs)
-        else:
-            self._auto_timer.stop()
-        self._sync_auto_label()
-        return self._auto_secs
-
-    def _auto_refresh_secs(self) -> int:
-        return getattr(self, "_auto_secs", 0)
-
-    def _on_auto_tick(self):
-        """時間到：重新讀取 Excel(不改變使用者選的日期範圍)。"""
-        self._check_day_rollover()
-        self._silent_reload()
-
-    # ------------------------------------------------------------------ #
     # 跨日自動換日(修正：停留過夜後首頁仍停在昨天)
     # ------------------------------------------------------------------ #
     def _check_day_rollover(self):
@@ -432,7 +388,6 @@ class HomePage(QWidget):
         self._end_date = today
         self._sync_date_edit(today)
         self.refresh_data()
-        self._sync_auto_label()          # 「自動刷新」提示的上次更新時間也要更新
         self._set_status(
             f"已跨日，查詢日期自動更新為 {today.strftime('%Y/%m/%d')}")
         log.info("首頁已跨日，結束日自動更新為 %s", today.strftime("%Y/%m/%d"))
@@ -440,44 +395,6 @@ class HomePage(QWidget):
     def showEvent(self, event):                  # noqa: N802 - Qt 命名
         super().showEvent(event)
         self._check_day_rollover()
-
-    def _silent_reload(self):
-        """背景式重讀：沿用目前日期區間，失敗只在狀態列提示、不跳視窗。"""
-        if not self.context.excel_path:
-            return
-        try:
-            self.context.reload()
-        except Exception as exc:               # pragma: no cover - 保險
-            log.warning("自動刷新失敗: %s", exc)
-            self._auto_failed("自動刷新失敗")
-            return
-        if self.context.last_error:
-            self._auto_failed("自動刷新失敗（Excel 可能被鎖定）")
-            return
-        self._auto_warned = False
-        self._last_refresh = datetime.now()    # 自動刷新也算一次成功讀取
-        self.refresh_data()                    # 只重繪，不重設日期/範圍
-        self._sync_auto_label()
-
-    def _auto_failed(self, text: str):
-        """自動刷新失敗：狀態列低調提示一次，避免中斷使用者操作。"""
-        if self._auto_warned:
-            return
-        self._auto_warned = True
-        self._set_status(text)
-
-    def _sync_auto_label(self):
-        """右側狀態列附註自動刷新狀態；近 60 秒內才標示「上次更新」。"""
-        if not hasattr(self, "auto_lbl"):
-            return
-        if not self._auto_refresh_secs():
-            self.auto_lbl.setText("自動刷新：關")
-            return
-        text = f"自動刷新：每 {self._auto_refresh_secs()} 秒"
-        if self._last_refresh is not None and \
-                (datetime.now() - self._last_refresh).total_seconds() < 60:
-            text += f"｜上次更新 {self._last_refresh.strftime('%H:%M:%S')}"
-        self.auto_lbl.setText(text)
 
     def _sync_update_label(self):
         """顯示資料最後更新時間(P0-9)：屬輔助資訊，固定放在狀態列右側。"""
@@ -594,7 +511,7 @@ class HomePage(QWidget):
         """回傳排序用 key 函式(P1-3)。
 
         日期/數量/箱數 用數值排序(避免字串排序造成 1000 < 99)；
-        公司/出通單號 用文字排序。排序只在 UI 層，不動 Excel 資料順序。
+        公司/出通單號 用文字排序。排序只在 UI 層，不動資料順序。
         """
         if col == COL_DATE:
             return lambda r: (helpers.record_date(r) or date.min,)
@@ -700,26 +617,27 @@ class HomePage(QWidget):
     # 讀取
     # ------------------------------------------------------------------ #
     def _read_all(self):
-        """重新讀 Excel 全部紀錄；失敗回 None 並提示(唯讀，不寫檔)。"""
+        """重新讀取資料庫全部紀錄；失敗回 None 並提示(唯讀，不寫入)。"""
         ctx = self.context
-        if not ctx.excel_path:
-            self._set_status("尚未選擇 Excel，請至［設定］選擇。")
+        if not ctx.has_database():
+            ctx.current_records = []
+            self._set_status("尚無資料：請至［設定］從 Excel 匯入或建立空白資料庫。")
             return None
         try:
             # list_records 成功或失敗都會自行關閉 workbook(檔案 handle/資源)。
             recs = ctx.make_repository().list_records()
         except FileNotFoundError as exc:
-            self._set_status("找不到 Excel 檔")
+            self._set_status("找不到資料庫檔")
             QMessageBox.warning(self, "讀取失敗", str(exc))
             return None
         except StorageLockedError as exc:
-            self._set_status("Excel 被鎖定")
+            self._set_status("資料庫使用中")
             QMessageBox.warning(self, "讀取失敗", str(exc))
             return None
         except Exception as exc:
             log.error("首頁讀取失敗: %s", exc)
             self._set_status("讀取失敗")
-            QMessageBox.warning(self, "讀取失敗", f"讀取 Excel 失敗：{exc}")
+            QMessageBox.warning(self, "讀取失敗", f"讀取資料庫失敗：{exc}")
             return None
         ctx.current_records = recs
         return recs
@@ -730,12 +648,12 @@ class HomePage(QWidget):
                     if d is not None), default=None)
 
     def _store_refresh_time(self):
-        """記錄「成功讀取 Excel」的時間，供狀態列顯示與自動刷新標示。"""
+        """記錄「成功讀取資料」的時間，供狀態列顯示。"""
         self._last_refresh = datetime.now()
-        self._sync_auto_label()
+        self._sync_update_label()
 
     def refresh_today(self):
-        """刷新：重新讀取 Excel，結束日設為系統今日，範圍切到「當日」。
+        """刷新：重新讀取資料，結束日設為系統今日，範圍切到「當日」。
 
         也就是刷新後看到的就是「今天的紀錄」與今日統計。
         """
@@ -754,7 +672,7 @@ class HomePage(QWidget):
             f"｜{len(today_rows)} 筆")
 
     def refresh_latest(self):
-        """重新讀取 Excel，並自動跳到資料中「最近的日期」。"""
+        """重新讀取資料，並自動跳到資料中「最近的日期」。"""
         recs = self._read_all()
         if recs is None:
             return
@@ -765,7 +683,7 @@ class HomePage(QWidget):
         self._sync_date_edit(self._end_date)
         self._render(recs)
         if latest is None:
-            self._set_status("Excel 尚無含日期的紀錄")
+            self._set_status("尚無含日期的紀錄")
         else:
             self._set_status(f"最近日期：{latest.strftime('%Y/%m/%d')}")
 
@@ -849,7 +767,7 @@ class HomePage(QWidget):
         """狀態列附註：說明「為何紀錄管理看得到、首頁卻沒列入」的日期年份異常筆數。
 
         2026/09 修正：首頁以「完整日期」過濾區間，紀錄管理以顯示為主，
-        若 Excel 有年份打錯的列(例 2026 → 2027)，兩頁筆數就會不同步。
+        若資料有年份打錯的列(例 2026 → 2027)，兩頁筆數就會不同步。
         此處只提示、不修改任何資料；無異常時回空字串(狀態列維持原樣)。
         """
         extra, dates = helpers.find_out_of_window_dates(

@@ -54,8 +54,8 @@ def main():
     app = QApplication([])
     settings = SettingsManager(os.path.join(tmp, "settings.json"))
     ctx = AppContext(settings)
-    ctx.configure(xlsx, "NEW")
-    ctx.reload()
+    from tests._db_helpers import use_excel_as_db
+    use_excel_as_db(ctx, xlsx)      # 2026/11：樣本 Excel 匯入暫存資料庫
 
     page = HomePage(ctx)
     page.refresh_data()                     # 首次 refresh_data
@@ -109,6 +109,7 @@ def main():
              f"大量客戶{i:03d}", "力禾", f"SCO-{i:03d}", "出口", "1"]
             for i in range(40)]
     make_sample(xlsx, rows + many)
+    use_excel_as_db(ctx, xlsx)              # 重建暫存資料庫(44 筆)
     page.refresh_today()                    # 重新讀檔(今天 42 筆)
     page.range_combo.setCurrentIndex(3)     # 全部 → 統計 44 筆
     assert page.data_labels["range"].text() == "44", page.data_labels["range"].text()

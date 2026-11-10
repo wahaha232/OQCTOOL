@@ -1,6 +1,6 @@
 """GUI 結構煙霧測試：離屏(offscreen)實例化主視窗，驗證各頁可被建構。
 執行： QT_QPA_PLATFORM=offscreen python tests/gui_smoke_check.py
-不會開啟任何視窗、不讀取/寫入正式 Excel。
+不會開啟任何視窗；使用暫存設定與暫存資料庫，不讀寫正式設定與資料。
 """
 import os
 import sys
@@ -10,7 +10,6 @@ sys.path.insert(0, PJ)
 
 from PySide6.QtWidgets import QApplication            # noqa: E402
 
-from src.services.excel_service import ExcelService   # noqa: E402
 from src.ui.app_context import AppContext             # noqa: E402
 from src.ui.main_window import MainWindow             # noqa: E402
 from src.ui.theme import apply_theme                  # noqa: E402
@@ -20,8 +19,12 @@ from src.utils.settings_manager import SettingsManager  # noqa: E402
 def main():
     from PySide6.QtCore import QTimer
     app = QApplication([])
-    settings = SettingsManager(os.path.join(PJ, "config", "settings.json"))
+    import tempfile
+    from tests._db_helpers import make_db, make_settings, sample_record
+    tmp = tempfile.mkdtemp(prefix="oqc_gui_smoke_")
+    settings = make_settings(tmp, make_db(tmp, [sample_record(0)]))
     ctx = AppContext(settings)
+    ctx.reload()
     apply_theme(app, False)
     w = MainWindow(ctx)
     w.refresh_all_pages()
@@ -40,19 +43,19 @@ def main():
     # 快速登打需有數量／箱數輸入與唯讀「登錄時間」
     assert hasattr(w.entry, "quantity_edit") and hasattr(w.entry, "box_edit")
     assert hasattr(w.entry, "created_at_edit")   # 自動記錄的登錄時間
-    # 設定頁需有自動刷新(需求 6)與自動補欄(需求 5)控制項
+    # 設定頁(2026/11 資料庫版)：資料庫位置、匯入、備份；Excel 專屬控制項已移除
     sp = w.settings_page
-    assert hasattr(sp, "auto_chk") and hasattr(sp, "auto_secs")
-    assert hasattr(sp, "auto_col_chk") and hasattr(sp, "add_col_btn")
-    assert hasattr(sp, "col_status_lbl")
-    assert hasattr(sp, "add_stamp_btn")          # 登錄時間欄建立按鈕
-    assert hasattr(sp, "stamp_status_lbl")
-    assert sp.auto_secs.minimum() == 5 and sp.auto_secs.suffix().strip() == "秒"
+    for name in ("db_edit", "change_db_btn", "import_btn", "create_db_btn",
+                 "backup_now_btn", "open_backup_btn", "keep_edit"):
+        assert hasattr(sp, name), name
+    for name in ("auto_chk", "auto_secs", "auto_col_chk", "add_col_btn",
+                 "sheet_combo", "file_lbl"):
+        assert not hasattr(sp, name), name
     sp.refresh_data()                   # 填入目前設定值不應出錯
-    # 首頁自動刷新狀態列存在且預設為「關」
-    assert hasattr(w.home, "auto_lbl")
-    assert w.home.auto_lbl.text() == "自動刷新：關", w.home.auto_lbl.text()
-    assert w.home._auto_timer.isActive() is False
+    assert sp.db_edit.text() == ctx.db_path
+    # 首頁自動刷新已移除
+    assert not hasattr(w.home, "auto_lbl")
+    assert not hasattr(w.home, "_auto_timer")
     # 開與關往返
     for i in range(5):
         w.switch_page(i)

@@ -1,68 +1,113 @@
 """
 AppContext
 ==========
-跨頁面共享的執行狀態：目前設定的 Excel 路徑、工作表與一組已讀取的紀錄。
-UI 依此 Refresh；不在此存放任何正式資料庫。
+跨頁面共享的執行狀態：目前使用的資料庫路徑與一組已讀取的紀錄。
+
+資料存放(2026/11 DB 遷移後)：內建 SQLite 資料庫是唯一正本(設定鍵 db_file，
+預設 data\\oqc_records.db)。設定裡的 excel_file / sheet_name 只用來預帶
+「從 Excel 匯入」的來源，不再當資料來源。
 """
 from __future__ import annotations
 
-from src.services.excel_service import ExcelService
-from src.services.record_repository import (ExcelRecordRepository,
-                                            RecordRepository)
-from src.utils.settings_manager import SettingsManager
+import os
+import sqlite3
+from pathlib import Path
+
+from src.services.backup_service import DEFAULT_KEEP_BACKUPS, SqliteBackupService
+from src.services.record_repository import RecordRepository
+from src.services.sqlite_repository import (SqliteRecordRepository,
+                                            create_database)
+from src.utils.settings_manager import default_db_path
+
+NO_DATABASE_MESSAGE = ("尚未建立資料庫：請到［設定］按「從 Excel 匯入」，"
+                       "或「建立空白資料庫」後再開始登打。")
 
 
 class AppContext:
-    def __init__(self, settings: SettingsManager):
+    def __init__(self, settings):
         self.settings = settings
+        # 匯入來源(只供預帶路徑，不當資料來源)
         self.excel_path = settings.get("excel_file") or ""
         self.sheet_name = settings.get("sheet_name") or "NEW"
+        self.db_path = settings.get("db_file") or default_db_path()
         self.current_records = []          # list[OQCRecord]
         self.last_error: str | None = None
 
-    def configure(self, excel_path: str, sheet_name: str | None = None):
-        self.excel_path = excel_path
-        if sheet_name:
-            self.sheet_name = sheet_name
-        self.settings.set("excel_file", excel_path)
-        self.settings.set("sheet_name", self.sheet_name)
-        self.settings.save()
+    # ------------------------------------------------------------------ #
+    # 設定
+    # ------------------------------------------------------------------ #
+    def set_db_path(self, path: str) -> bool:
+        """改用指定的資料庫並寫入設定；回傳是否存檔成功(失敗時不切換)。"""
+        path = os.path.abspath(path)
+        old = self.settings.get("db_file")
+        self.settings.set("db_file", path)
+        if not self.settings.save(force=True):
+            self.settings.set("db_file", old)
+            return False
+        self.db_path = path
+        return True
 
-    def set_theme(self, theme: str):
+    def set_theme(self, theme: str) -> bool:
+        """設定主題並存檔；存檔失敗回 False(設定值維持原本的主題)。"""
         theme = theme if theme in ("light", "dark") else "light"
-        self.settings.set("theme", theme)
-        self.settings.save()
-        return theme
+        return self.settings.set_and_save("theme", theme)
 
-    def make_service(self) -> ExcelService:
-        return ExcelService(self.excel_path, sheet_name=self.sheet_name)
+    # ------------------------------------------------------------------ #
+    # 資料庫狀態
+    # ------------------------------------------------------------------ #
+    def has_database(self) -> bool:
+        return bool(self.db_path) and os.path.isfile(self.db_path)
+
+    def record_count(self) -> int | None:
+        """資料庫內紀錄總數(含已刪除)；不存在或無法讀取回 None。唯讀開啟。"""
+        if not self.has_database():
+            return None
+        try:
+            uri = Path(os.path.abspath(self.db_path)).as_uri() + "?mode=ro"
+            conn = sqlite3.connect(uri, uri=True)
+            try:
+                row = conn.execute("SELECT COUNT(*) FROM records").fetchone()
+            finally:
+                conn.close()
+            return int(row[0]) if row else 0
+        except Exception:
+            return None
+
+    def needs_import(self) -> bool:
+        """首次啟動判斷：資料庫不存在或是空的 → 引導使用者匯入/建立。"""
+        return not self.record_count()
+
+    def create_empty_database(self) -> None:
+        """在目前 db_path 建立空白資料庫(已存在時只檢查結構)。"""
+        create_database(self.db_path)
+
+    def make_backup_service(self) -> SqliteBackupService:
+        keep = self.settings.get_int("keep_backups", DEFAULT_KEEP_BACKUPS)
+        return SqliteBackupService(self.db_path, keep=keep)
 
     def make_repository(self) -> RecordRepository:
-        """取得資料存取物件(UI 一律透過它讀寫紀錄，不直接操作 ExcelService)。
+        """取得資料存取物件(UI 一律透過它讀寫紀錄)。
 
-        每次呼叫都讀取目前設定，確保「自動補欄」等選項即時生效。
+        每次呼叫都讀取目前設定(資料庫路徑、備份保留份數)，確保變更即時生效。
+        寫入前自動備份資料庫(距上次備份滿 30 分鐘才備份)。
         """
-        return ExcelRecordRepository(
-            self.make_service,
-            auto_add_columns=self.settings.get_bool("auto_add_columns", True))
+        backup = self.make_backup_service() if self.has_database() else None
+        return SqliteRecordRepository(self.db_path, backup_service=backup)
 
     def reload(self) -> bool:
-        """重新讀取紀錄 → 更新 current_records。失敗回 False 並設 last_error。"""
-        if not self.excel_path:
-            self.last_error = "尚未選擇 Excel 檔，請先至［設定］選擇。"
+        """重新讀取紀錄 → 更新 current_records。失敗回 False 並設 last_error。
+
+        資料庫尚未建立時清空 current_records(各頁顯示「尚無資料」)，不會崩潰。
+        """
+        if not self.has_database():
+            self.current_records = []
+            self.last_error = NO_DATABASE_MESSAGE
             return False
         try:
-            repo = self.make_repository()
-            # list_records 成功或失敗都會自行關閉 workbook(檔案 handle／資源)。
-            self.current_records = repo.list_records()
-            # 確保工作表名以實際為準
-            actual = getattr(repo, "sheet_name", None)
-            if actual:
-                self.sheet_name = actual
-                self.settings.set("sheet_name", actual)
-                self.settings.save()
+            self.current_records = SqliteRecordRepository(
+                self.db_path).list_records()
             self.last_error = None
             return True
         except Exception as exc:
-            self.last_error = f"讀取 Excel 失敗：{exc}"
+            self.last_error = f"讀取資料庫失敗：{exc}"
             return False

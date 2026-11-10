@@ -2,7 +2,7 @@
 編輯既有紀錄 Dialog
 ===================
 驗證 §16：若修改出通單號導致公司判別改變，須提醒「公司別將由 X 變為 Y」，
-提供 [套用]/[取消]。既有列 company 讀 Excel 原值，不重算歷史(§48)。
+提供 [套用]/[取消]。既有列 company 沿用原值，不重算歷史(§48)。
 """
 from __future__ import annotations
 
@@ -50,7 +50,7 @@ class RecordEditDialog(QDialog):
         form = QFormLayout(self)
 
         # SafeDateEdit：停用滾輪/PageUp 改值並限制合理年份範圍，
-        # 避免從編輯視窗再把 2026 → 2027 這種錯誤年份寫回 Excel。
+        # 避免從編輯視窗再把 2026 → 2027 這種錯誤年份存回資料。
         self.date_edit = SafeDateEdit()
         self.date_edit.dateChanged.connect(self._on_date_changed)
         form.addRow("日期", self.date_edit)
@@ -328,7 +328,7 @@ class RecordEditDialog(QDialog):
                          record_id=self.record.record_id,
                          legacy_company=self.original_company)
         # 登錄時間(2026/11 修正)：
-        #   - 使用者手動改過 → 寫入手動時間(解析成 datetime，Excel 維持日期型別)；
+        #   - 使用者手動改過 → 寫入手動時間(解析成 datetime，資料庫存成日期時間)；
         #     無法解析由 _validate_and_accept 擋下。
         #   - 未改或留空 → 更新為「按下儲存的當下」。
         # created_at_text 一律清空，避免 _write_stamp 寫成文字(型別退化)。
@@ -351,7 +351,7 @@ class RecordEditDialog(QDialog):
             self.created_at_edit.setFocus()
             return
         # 日期合理性(2026/09 修正)：年份異常的列不會被首頁統計到，
-        # 因此儲存前要求使用者確認，避免錯誤年份在 Excel 裡繼續累積。
+        # 因此儲存前要求使用者確認，避免錯誤年份在資料裡繼續累積。
         if not helpers.is_plausible_date(newrec.date):
             earliest, latest = helpers.plausible_date_window()
             reply = QMessageBox.question(
@@ -364,7 +364,7 @@ class RecordEditDialog(QDialog):
                 QMessageBox.Yes | QMessageBox.No)
             if reply != QMessageBox.Yes:
                 return
-        # 關鍵字警告：在**任何 Excel 讀寫之前**比對；取消即中止本次操作
+        # 關鍵字警告：在**任何資料讀寫之前**比對；取消即中止本次操作
         # (不載入、不寫入)。多個命中已於 confirm_keyword_warnings 彙整。
         hits = kws.check_record(newrec, self.context.settings)
         if hits and not confirm_keyword_warnings(self, hits, "編輯紀錄"):
@@ -392,8 +392,8 @@ class RecordEditDialog(QDialog):
                     QMessageBox.Yes | QMessageBox.No) != QMessageBox.Yes:
                 return
 
-        # 補欄(#20)由儲存層在「檢查+備份」之後處理；設定值由 make_repository 帶入。
-        # R3：若期間 Excel 被外部修改，儲存層會丟 RecordConflictError 予以擋下。
+        # 寫入前自動備份由儲存層處理；若這筆紀錄已被刪除或單號已不同，
+        # 儲存層會丟 RecordConflictError 予以擋下。
         try:
             repo = self.context.make_repository()
         except Exception as exc:
@@ -412,13 +412,13 @@ class RecordEditDialog(QDialog):
                                    expected_doc=self.original_doc,
                                    allow_duplicate=True)
         except StorageReadError as exc:
-            QMessageBox.warning(self, "讀取失敗", f"讀取失敗：{exc}")
+            QMessageBox.warning(self, "無法讀取資料庫", f"無法讀取資料庫：{exc}")
             return
         except StorageLockedError as exc:
-            QMessageBox.warning(self, "無法寫入", str(exc))
+            QMessageBox.warning(self, "暫時無法存檔", str(exc))
             return
         except RecordConflictError as exc:
-            # R1/R3：列已變動或檔案在編輯期間被其他程式修改 → 不覆蓋，重新載入
+            # 紀錄已刪除或單號已不同 → 不覆蓋，重新載入
             QMessageBox.warning(self, exc.title, str(exc))
             self.context.reload()
             return

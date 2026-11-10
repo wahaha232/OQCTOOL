@@ -34,7 +34,6 @@ from PySide6.QtWidgets import (QApplication, QDialog,       # noqa: E402
                                QMessageBox)
 
 from src.services import keyword_service as kws         # noqa: E402
-from src.services.excel_service import ExcelService      # noqa: E402
 from src.ui import entry_page as entry_mod               # noqa: E402
 from src.ui import keyword_manager_dialog as km_mod      # noqa: E402
 from src.ui import keyword_warning as warn_mod           # noqa: E402
@@ -77,11 +76,9 @@ def make_sample(path: str):
 
 
 def count(path):
-    svc = ExcelService(path, "NEW")
-    svc.load()
-    n = len(svc.read_all())
-    svc.close()
-    return n
+    """目前未刪除筆數(2026/11：讀樣本 Excel 匯入後的暫存資料庫)。"""
+    from tests._db_helpers import db_records
+    return len(db_records(os.path.splitext(path)[0] + ".db"))
 
 
 def patch_mboxes():
@@ -105,7 +102,8 @@ def main() -> int:
         xlsx = os.path.join(tmp, "sample.xlsx")
         make_sample(xlsx)
         ctx = AppContext(SettingsManager(os.path.join(tmp, "settings.json")))
-        ctx.configure(xlsx, "NEW")
+        from tests._db_helpers import use_excel_as_db
+        use_excel_as_db(ctx, xlsx)      # 2026/11：樣本 Excel 匯入暫存資料庫
         assert ctx.reload(), ctx.last_error
 
         customer_rule = {

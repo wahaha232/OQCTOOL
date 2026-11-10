@@ -1,13 +1,14 @@
 """
 紀錄管理(提示詞 §29-30)
 顯示欄位並支援搜尋/排序/篩選/修改/刪除/匯出 Excel。
-※編輯/刪除前皆會先由儲存層(RecordRepository)做備份；歷史公司列保持原值(讀 Excel, 不重算 §48)。
+※編輯/刪除前由儲存層(RecordRepository)自動備份資料庫；歷史公司列保持原值(不重算 §48)。
+※匯出 Excel(2026/11)：從資料庫讀取，欄位與原本 OQC 紀錄表一致，一律產生新檔。
 
 介面最佳化(2026/09/23 P0)：
   - 月份/日期/出口國內置中、數量/箱數右對齊、出通單號等寬字體。
   - 固定表頭、hover、單列選取、一致行高；長文字以 tooltip 補足。
   - 空白欄位一律以「—」呈現(整表一致，不混用空白/N/A/-)。
-  ※ 僅呈現層調整：篩選、排序、匯出與 Excel 讀寫邏輯完全未變。
+  ※ 僅呈現層調整：篩選、排序邏輯未變。
 """
 from __future__ import annotations
 
@@ -16,11 +17,13 @@ from datetime import datetime
 
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QKeySequence, QShortcut
-from PySide6.QtWidgets import (QComboBox, QFileDialog, QHBoxLayout,
+from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog,
+                               QDialogButtonBox, QFileDialog, QHBoxLayout,
                                QLabel, QLineEdit, QMessageBox, QPushButton,
-                               QTableWidget, QTableWidgetItem, QVBoxLayout,
-                               QWidget)
+                               QRadioButton, QTableWidget, QTableWidgetItem,
+                               QVBoxLayout, QWidget)
 
+from src.services import excel_exporter
 from src.services.record_repository import (RecordConflictError,
                                             StorageLockedError)
 from src.ui.app_context import AppContext
@@ -101,7 +104,7 @@ def _date_tip(record) -> str | None:
             f"合理範圍約 {earliest.strftime('%Y/%m/%d')} ~ "
             f"{latest.strftime('%Y/%m/%d')}。\n"
             "此列因日期不在合理範圍內，不會被首頁的日期區間統計列入\n"
-            "（首頁以完整日期篩選，本頁以顯示為主），請於 Excel 或［修改］更正年份。")
+            "（首頁以完整日期篩選，本頁以顯示為主），請用［修改］更正年份。")
 
 
 class RecordsPage(QWidget):
@@ -159,33 +162,31 @@ class RecordsPage(QWidget):
         btn.addWidget(export_btn)
         root.addLayout(btn)
     def refresh_data(self):
-        """以 `context.current_records` 重繪(不重讀 Excel)。
+        """以 `context.current_records` 重繪(不重讀資料庫)。
 
         與首頁／統計頁一致：`refresh_data` 只反映目前快取。呼叫端(如
         `MainWindow.refresh_all_pages`)通常已先 `context.reload()`，此時快取
-        即為最新資料，重讀只會多開一次整個 workbook。
-        需要主動重新讀取 Excel 請用 `reload_data()`(F5／「重新讀取」按鈕)。
+        即為最新資料。需要主動重新讀取請用 `reload_data()`(F5／「重新讀取」按鈕)。
+        資料庫尚未建立時 current_records 為空，表格顯示 0 筆。
         """
-        if not self.context.excel_path:
-            self.table.setRowCount(0)
-            return
         self.apply_filter()
 
     def reload_data(self):
-        """強制重新讀取 Excel 後重繪，並更新 `context.current_records`。
+        """強制重新讀取資料庫後重繪，並更新 `context.current_records`。
 
-        記錄管理直接顯示 Excel 原值(公司欄位不改寫)；讀取結果供其他頁面共用。
+        公司欄位顯示原值(不改寫)；讀取結果供其他頁面共用。
         """
         ctx = self.context
-        if not ctx.excel_path:
-            self.table.setRowCount(0)
+        if not ctx.has_database():
+            ctx.current_records = []
+            self.apply_filter()
             return
         try:
             all_recs = ctx.make_repository().list_records()
             ctx.current_records = all_recs
         except Exception as exc:
             log.error("紀錄讀取失敗: %s", exc)
-            QMessageBox.warning(self, "讀取失敗", f"讀取 Excel 失敗：{exc}")
+            QMessageBox.warning(self, "讀取失敗", f"讀取資料庫失敗：{exc}")
             return
         self.apply_filter()
 
@@ -285,15 +286,15 @@ class RecordsPage(QWidget):
         if rec is None:
             return
         if rec.record_id is None:
-            QMessageBox.warning(self, "無法刪除", "此列缺少 Excel 列資訊，無法定位刪除。")
+            QMessageBox.warning(self, "無法刪除", "此列缺少紀錄編號，無法定位刪除。")
             return
         # 刪除只保留原有的確認流程；關鍵字警告是針對登打內容，刪除時不再檢查。
         answer = QMessageBox.question(
             self, "確認刪除",
             f"確定要「刪除」以下紀錄？\n出通單號：{rec.document_number}\n"
             f"客戶：{rec.customer}　日期：{rec.display_date}\n\n"
-            "※ 僅在「刪除註記」欄標記刪除，原資料仍完整保留、可回溯；"
-            "標記後此列將不再顯示於列表。",
+            "※ 只標記為已刪除，原資料仍完整保留在資料庫、可回溯"
+            "（匯出時勾選「包含已刪除」可看到）；標記後此列將不再顯示於列表。",
             QMessageBox.Yes | QMessageBox.No)
         if answer != QMessageBox.Yes:
             return
@@ -313,9 +314,9 @@ class RecordsPage(QWidget):
             QMessageBox.critical(self, "刪除錯誤", str(exc))
             return
         self.context.reload()          # 快取改由 reload 更新
-        self.refresh_data()            # 不重讀 Excel(方案 D)
+        self.refresh_data()            # 不重讀資料庫(方案 D)
         self._refresh_other_pages()
-        QMessageBox.information(self, "完成", "✓ 已刪除並記入備份註記（原資料已保留）")
+        QMessageBox.information(self, "完成", "✓ 已刪除（標記為已刪除，原資料已保留）")
 
     def _refresh_other_pages(self):
         """寫入/刪除後請主視窗重繪其他頁面(首頁/統計)。"""
@@ -329,41 +330,81 @@ class RecordsPage(QWidget):
                 log.warning("刷新其他頁面失敗: %s", exc)
 
     def export_excel(self):
-        rows = self._rows
-        if not rows:
-            QMessageBox.information(self, "無資料", "目前沒有可匯出的資料。")
+        """匯出 Excel：從資料庫讀取，產生新檔(不寫回任何既有 Excel)。"""
+        ctx = self.context
+        if not ctx.has_database():
+            QMessageBox.information(self, "無資料", "尚未建立資料庫，沒有可匯出的資料。")
             return
+        dlg = ExportOptionsDialog(len(self._rows), len(ctx.current_records), self)
+        if not dlg.exec():
+            return
+        only_filtered, include_deleted = dlg.choice()
         path, _ = QFileDialog.getSaveFileName(
             self, "匯出紀錄", f"OQC匯出_{datetime.now():%Y%m%d}.xlsx",
             "Excel 檔案 (*.xlsx)")
         if not path:
             return
-        # 修正(2026/10)：避免把匯出檔存成正式 Excel 而覆蓋來源資料。
-        # 路徑比對以 normcase 處理 Windows 大小寫/磁碟機大小寫差異。
-        src = getattr(self.context, "excel_path", "")
-        if src and os.path.normcase(os.path.abspath(path)) == \
-                os.path.normcase(os.path.abspath(src)):
-            QMessageBox.warning(
-                self, "無法匯出",
-                "匯出檔不可與正式 Excel 同一個檔案，請另存其他檔名或位置。")
-            return
-        try:
-            import openpyxl
-            wb = openpyxl.Workbook()
-            ws = wb.active
-            ws.title = "匯出"
-            ws.append(COLUMNS + ["併箱", "運送方式"])
-            for r in rows:
-                ws.append([r.month if r.month else "", r.display_date,
-                           r.customer, r.company, r.document_number,
-                           r.shipment_type, r.report_type,
-                           r.quantity if r.quantity else "",
-                           r.box_count if r.box_count else "",
-                           r.display_created_at, r.merged_box or "",
-                           r.transport or ""])
-            wb.save(path)
-        except Exception as exc:
-            QMessageBox.critical(self, "匯出失敗", str(exc))
-            return
-        QMessageBox.information(self, "完成", f"✓ 已匯出 {len(rows)} 筆至：\n{path}")
+        self.export_to(path, only_filtered=only_filtered,
+                       include_deleted=include_deleted)
 
+    def export_to(self, path: str, only_filtered: bool = False,
+                  include_deleted: bool = False) -> int | None:
+        """匯出到 path；回傳筆數，失敗或取消回 None。"""
+        ctx = self.context
+        target = os.path.normcase(os.path.abspath(path))
+        # 修正(2026/10)：不可覆蓋舊的正式 Excel；也不可覆蓋資料庫本身。
+        for protected in (getattr(ctx, "excel_path", ""), ctx.db_path):
+            if protected and target == os.path.normcase(os.path.abspath(protected)):
+                QMessageBox.warning(
+                    self, "無法匯出",
+                    "匯出檔不可與舊的正式 Excel 或資料庫同一個檔案，"
+                    "請另存其他檔名或位置。")
+                return None
+        try:
+            rows = ctx.make_repository().list_export_rows(
+                include_deleted=include_deleted and not only_filtered)
+            if only_filtered:
+                wanted = {r.record_id for r in self._rows}
+                rows = [x for x in rows if x.record.record_id in wanted]
+            if not rows:
+                QMessageBox.information(self, "無資料", "目前沒有可匯出的資料。")
+                return None
+            count = excel_exporter.export_records(
+                path, rows,
+                include_deleted=include_deleted and not only_filtered)
+        except Exception as exc:
+            log.error("匯出失敗: %s", exc)
+            QMessageBox.critical(self, "匯出失敗", str(exc))
+            return None
+        QMessageBox.information(self, "完成", f"✓ 已匯出 {count} 筆至：\n{path}")
+        return count
+
+
+class ExportOptionsDialog(QDialog):
+    """匯出範圍選擇：目前篩選結果／全部(可含已刪除)。預設只匯出未刪除。"""
+
+    def __init__(self, filtered: int, total: int, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("匯出 Excel")
+        lay = QVBoxLayout(self)
+        lay.addWidget(QLabel("要匯出哪些紀錄？（會產生新的 Excel 檔）"))
+        self.all_radio = QRadioButton(f"全部紀錄（{total} 筆）")
+        self.filtered_radio = QRadioButton(f"目前畫面的篩選結果（{filtered} 筆）")
+        self.all_radio.setChecked(True)
+        lay.addWidget(self.all_radio)
+        lay.addWidget(self.filtered_radio)
+        self.deleted_chk = QCheckBox("包含已刪除的紀錄（多一欄「刪除註記」）")
+        lay.addWidget(self.deleted_chk)
+        self.filtered_radio.toggled.connect(
+            lambda on: self.deleted_chk.setEnabled(not on))
+        buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        buttons.button(QDialogButtonBox.Ok).setText("匯出…")
+        buttons.button(QDialogButtonBox.Cancel).setText("取消")
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        lay.addWidget(buttons)
+
+    def choice(self) -> tuple[bool, bool]:
+        """回傳(只匯出篩選結果, 包含已刪除)。"""
+        only_filtered = self.filtered_radio.isChecked()
+        return only_filtered, (self.deleted_chk.isChecked() and not only_filtered)

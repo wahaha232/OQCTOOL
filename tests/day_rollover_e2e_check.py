@@ -35,7 +35,13 @@ def check(label, cond, extra=""):
 
 def main():
     app = QApplication.instance() or QApplication([])
-    win = MainWindow(AppContext(SettingsManager()))
+    # 2026/11：改用暫存設定＋暫存資料庫(不讀寫正式 config)
+    import tempfile
+    from tests._db_helpers import make_db, make_settings, sample_record
+    tmp = tempfile.mkdtemp(prefix="oqc_rollover_")
+    ctx = AppContext(make_settings(tmp, make_db(tmp, [sample_record(0)])))
+    ctx.reload()
+    win = MainWindow(ctx)
     win.resize(1120, 720)
     win.show()
     app.processEvents()
@@ -49,7 +55,7 @@ def main():
     home._end_date = YESTERDAY
     home._sync_date_edit(YESTERDAY)
     home._last_refresh = datetime.combine(YESTERDAY, time(23, 55))
-    home._sync_auto_label()
+    home._sync_update_label()
     entry._today_marker = QDate(YESTERDAY.year, YESTERDAY.month, YESTERDAY.day)
     entry.date_edit.setDate(entry._today_marker)   # 昨晚畫面上顯示的是昨天
     entry._end_date = YESTERDAY
@@ -95,14 +101,14 @@ def main():
 
     print("\n--- 5) 二次呼叫必須是 no-op(不可重複刷新) ---")
     home._last_refresh = datetime.combine(TODAY, time(9, 0))
-    home._sync_auto_label()
-    stamp = home.auto_lbl.text()
+    home._sync_update_label()
+    stamp = home.update_lbl.text()
     check("主視窗第二次 = False", win.check_day_rollover() is False)
     home._check_day_rollover()
     entry._check_day_rollover()
     check("首頁第二次不覆蓋 _end_date", home._end_date == TODAY)
-    check("首頁第二次不動『上次更新』", home.auto_lbl.text() == stamp,
-          f"→ {home.auto_lbl.text()!r}")
+    check("首頁第二次不動『上次更新』", home.update_lbl.text() == stamp,
+          f"→ {home.update_lbl.text()!r}")
 
     print("\n--- 6) 使用者刻意查歷史日期時，跨日不得把他拉走 ---")
     hist = date(TODAY.year - 1, 3, 15)
@@ -121,6 +127,8 @@ def main():
           entry.date_edit.date() == QDate.currentDate())
 
     win.hide()
+    import shutil
+    shutil.rmtree(tmp, ignore_errors=True)
     print()
     if fails:
         print(f"FAILED {len(fails)}: {fails}")

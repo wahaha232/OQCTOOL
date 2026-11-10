@@ -3,7 +3,7 @@
 ======
 左側導航欄 + QStackedWidget 5 個頁面(提示詞 §47 menu 對應)：
 首頁 / 快速登打 / 紀錄管理 / 統計分析 / 設定
-統一 reload Excel 後呼叫各頁 refresh_data。
+統一 reload 資料庫後呼叫各頁 refresh_data。
 """
 from __future__ import annotations
 
@@ -184,7 +184,7 @@ class MainWindow(QMainWindow):
         if today == self._day_marker:
             return False
         self._day_marker = today
-        self.context.reload()                  # 重新讀取 Excel(內部已吞例外)
+        self.context.reload()                  # 重新讀取資料庫(內部已吞例外)
         self.refresh_all_pages()
         self.statusBar().showMessage(
             f"已跨日，資料自動重新載入（{today.strftime('%Y/%m/%d')}）", 6000)
@@ -282,7 +282,11 @@ class MainWindow(QMainWindow):
 
     def set_dark(self, theme: str):
         theme = theme if theme in ("light", "dark") else "light"
-        self.context.set_theme(theme)
+        if not self.context.set_theme(theme):
+            from PySide6.QtWidgets import QMessageBox
+            from src.ui.settings_page import SAVE_FAILED_TEXT
+            QMessageBox.warning(self, "設定未儲存", SAVE_FAILED_TEXT)
+            return
         apply_theme(QApplication.instance(), theme == "dark")
         self._mark_active_theme(theme)
         self.refresh_all_pages()
@@ -301,7 +305,7 @@ class MainWindow(QMainWindow):
         # 重新讀取即刷新所有頁面；單一頁面失敗不得讓整個刷新中斷或崩潰，
         # 但也不能靜默吞掉：至少留下錯誤紀錄，方便事後追查。
         # 各頁 refresh_data 皆只反映 context.current_records(current cache)；
-        # 呼叫端已先 context.reload()，故這裡不再重讀 Excel。
+        # 呼叫端已先 context.reload()，故這裡不再重讀資料庫。
         for page in self.pages:
             try:
                 page.refresh_data()
@@ -312,8 +316,8 @@ class MainWindow(QMainWindow):
     def refresh_data_pages(self):
         """只刷新「資料頁」(首頁/快速登打/紀錄管理/統計)，**排除設定頁**。
 
-        寫入後的輕量刷新用：設定頁的 refresh_data 會再完整載入一次 Excel，
-        不該因為每筆存檔就多讀一次整檔。
+        寫入後的輕量刷新用：設定頁的 refresh_data 會另外查詢資料庫狀態，
+        不需要因為每筆存檔就多查一次。
         """
         from src.ui.settings_page import SettingsPage
         for page in self.pages:
@@ -324,6 +328,52 @@ class MainWindow(QMainWindow):
             except Exception as exc:
                 log.error("頁面刷新失敗 (%s): %s", type(page).__name__, exc,
                           exc_info=True)
+
+    # ------------------------------------------------------------------ #
+    # 首次啟動引導(2026/11 DB 遷移)
+    # ------------------------------------------------------------------ #
+    def offer_first_run_setup(self) -> str:
+        """資料庫不存在或是空的 → 說明並引導匯入；回傳使用者的選擇。
+
+        "import"：開啟匯入對話框；"create"：建立空白資料庫；"later"：稍後再說
+        (程式照常開啟，各頁顯示「尚無資料」)；"none"：不需要引導。
+        """
+        from PySide6.QtWidgets import QMessageBox
+        ctx = self.context
+        if not ctx.needs_import():
+            return "none"
+        if ctx.has_database():
+            return "none"          # 已有(空白)資料庫：使用者刻意從空白開始
+        box = QMessageBox(self)
+        box.setWindowTitle("歡迎使用新版")
+        lines = ["新版改用內建資料庫保存紀錄，不再直接寫入 Excel。",
+                 "", f"資料庫位置：{ctx.db_path}", ""]
+        if ctx.excel_path:
+            lines += ["偵測到舊版使用的 Excel：", ctx.excel_path, "",
+                      "建議先「從 Excel 匯入」：會先備份 Excel、匯入後逐筆核對，"
+                      "一致才啟用；Excel 本身不會被修改。"]
+        else:
+            lines += ["若有舊的 OQC 紀錄表 Excel，請按「從 Excel 匯入」；"
+                      "沒有舊資料可直接「建立空白資料庫」。"]
+        lines += ["", "選「稍後再說」也能先看看畫面，之後可在［設定］匯入。"]
+        box.setText("\n".join(lines))
+        btn_import = box.addButton("從 Excel 匯入", QMessageBox.AcceptRole)
+        btn_create = None
+        if not ctx.excel_path:
+            btn_create = box.addButton("建立空白資料庫", QMessageBox.ActionRole)
+        box.addButton("稍後再說", QMessageBox.RejectRole)
+        box.exec()
+        clicked = box.clickedButton()
+        if clicked is btn_import:
+            self.switch_page(4)
+            self.settings_page.open_import_dialog()
+            return "import"
+        if btn_create is not None and clicked is btn_create:
+            self.switch_page(4)
+            self.settings_page.create_empty_database(confirm=False)
+            return "create"
+        self.statusBar().showMessage(ctx.last_error or "", 8000)
+        return "later"
 
     def show_error_if_any(self):
         if self.context.last_error:

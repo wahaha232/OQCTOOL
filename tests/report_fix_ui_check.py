@@ -61,7 +61,8 @@ def main() -> int:
         wb.close()
 
         ctx = AppContext(SettingsManager(os.path.join(tmp, "settings.json")))
-        ctx.configure(xlsx, "NEW")
+        from tests._db_helpers import use_excel_as_db
+        use_excel_as_db(ctx, xlsx)      # 2026/11：樣本 Excel 匯入暫存資料庫
         assert ctx.reload(), ctx.last_error
         rec = ctx.current_records[0]
 
@@ -75,9 +76,13 @@ def main() -> int:
         check("客戶名稱已更新", rec2.customer == "客戶A-改", rec2.customer)
         check("created_at 仍為 datetime(非文字)",
               isinstance(rec2.created_at, datetime), repr(rec2.created_at))
-        cell = openpyxl.load_workbook(xlsx)["NEW"].cell(row=rec2.excel_row, column=10)
-        check("Excel 儲存格型別仍為 datetime",
-              isinstance(cell.value, datetime), repr(cell.value))
+        import sqlite3
+        conn = sqlite3.connect(ctx.db_path)
+        stored = conn.execute("SELECT created_at, created_at_text FROM records "
+                              "WHERE id = ?", (rec2.record_id,)).fetchone()
+        conn.close()
+        check("資料庫存為日期時間(非手動文字)",
+              stored[0] is not None and stored[1] == "", repr(stored))
 
         print("--- #9 改單號為「無英文字前綴」→ 公司自動帶入健略(可再手動改) ---")
         seed2 = [r for r in ctx.current_records
