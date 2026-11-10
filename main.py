@@ -22,7 +22,7 @@ def _install_excepthook() -> None:
     def _hook(exc_type, exc, tb):
         _log.error("未捕捉例外: %s", exc, exc_info=(exc_type, exc, tb))
         try:
-            from PySide6.QtWidgets import QApplication
+            from PySide6.QtWidgets import QApplication, QMessageBox
             if QApplication.instance() is not None:
                 QMessageBox.critical(
                     None, "程式發生錯誤",
@@ -77,7 +77,18 @@ def _self_test_folder() -> str | None:
     return sys.argv[i + 1] if i + 1 < len(sys.argv) else ""
 
 
+def _drop_unbundled_qpa() -> None:
+    """打包版為瘦身只含 windows 平台外掛；若環境變數指定了 offscreen/minimal 等，
+    Qt 會跳出「no Qt platform plugin could be initialized」錯誤視窗。
+    打包版一律忽略這個環境變數，改用預設的 windows 外掛。"""
+    if getattr(sys, "frozen", False):
+        qpa = (os.environ.get("QT_QPA_PLATFORM") or "").strip().lower()
+        if qpa and not qpa.startswith("windows"):
+            os.environ.pop("QT_QPA_PLATFORM", None)
+
+
 if __name__ == "__main__":
+    _drop_unbundled_qpa()
     _folder = _self_test_folder()
     if _folder is not None:
         if not _folder:
