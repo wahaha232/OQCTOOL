@@ -68,27 +68,66 @@ commit：`57403d6`（程式）＋ 當天文件 commit
 - [x] 試跑結果：**一致**（有效筆數、已刪除筆數、數量合計、箱數合計、逐筆欄位全部一致；非預期差異 0）。
       唯一刻意差異：報告類型非預期文字 16 筆改存原文欄（依決定第 7 項）。暫存資料夾已刪；正式 Excel 與 settings.json 前後雜湊未變。
 
+## 第 3 天（2026-11-10 排程執行）— 已完成
+
+commit：`3fc9f11`（程式）＋ 當天文件 commit
+
+### A. 正式匯入工具（尚未接到設定頁，第 4 天接）
+- [x] `src/services/formal_import.py`：`run_formal_import(xlsx, sheet, db_path, rebuild=False, progress=None)`。
+      流程：前置檢查（不動任何檔）→ 備份 Excel（`backup\{檔名}_before_import_{時間}.xlsx`，不輪替）→
+      重建時先備份舊資料庫（`backup\{資料庫}_backup_before_rebuild_{時間}.db`，不輪替）→
+      匯入到暫存檔 `xxx.importing_{時間}.db`（每次從空資料庫開始）→ 逐筆核對 →
+      寫 `import_report_{時間}.txt`（資料庫同層，含 Excel 列號與異常類型）→
+      一致才把暫存檔換成目標檔；不一致則目標檔完全不動，暫存檔改名 `{資料庫}_import_failed_{時間}.db` 供檢查。
+- [x] 匯入與核對都讀「剛做好的 Excel 備份」，確保備份、匯入、核對是同一份內容。
+- [x] 目標已有資料 → `TargetNotEmptyError`（未選重建）；目標不是本程式的資料庫 → `TargetUnusableError`（重建也拒絕）；
+      目標旁有 -journal/-wal 或被其他程式占用 → 拒絕取代。
+- [x] **不寫入 settings.json**；結果以 `outcome.ok` 回傳，由呼叫端決定是否啟用（測試用攔截 `SettingsManager.save` 確認）。
+- [x] `src/ui/import_dialog.py`：`ImportDialog`（選 Excel／工作表／目標資料庫、重建勾選＋確認、背景執行緒、進度條、結果、開啟報告）；
+      成功發出 `import_succeeded(資料庫路徑)` 訊號。執行中不能關閉視窗。
+- [x] 處理規則沿用「使用者決定」；新增標記：數量/箱數為文字 `quantity_text`／`box_text`（已照畫面規則轉數字）、
+      轉不出數字 `quantity_unparsed`／`box_unparsed`（以 0 匯入，與畫面一致）。
+- [x] `verify_import()` 另記差異明細（Excel 列號＋欄位）供報告。
+
+### B. 資料庫備份
+- [x] `SqliteBackupService`（在 `backup_service.py`）：用 sqlite3 backup API，先寫 `.partial` → `quick_check` 通過才改正式檔名。
+      檔名 `oqc_records_backup_YYYYMMDD_HHMMSS_mmm.db`（第 2 天決定的命名再加毫秒，沿用既有輪替樣式），放資料庫同層 `backup\`。
+- [x] 保留份數與輪替沿用 `BackupService`（keep=None → settings.keep_backups；0 全留；>0 留最近 N 份）；
+      `create_backup(label=...)` 產生的特殊備份不計入輪替、不會被自動刪除。
+- [x] 寫入前自動備份策略：`SqliteRecordRepository(db, backup_service=...)` 每次寫入前呼叫 `backup_if_due()`，
+      **距最新一份備份滿 30 分鐘才備份**（Excel 版是每次寫入都備份）；需要備份卻失敗 → `BackupFailedError` 中止寫入（與 Excel 版一致）。
+      未給 backup_service 時不備份（目前預設，第 4 天切換時在 `make_repository` 帶入）。
+- [x] `BackupFailedError` 移到 `storage_errors.py`（`excel_service` 仍可匯入，舊程式不受影響）。
+
+### C. 測試
+- [x] 新增 `tests/test_formal_import.py`（12 項）、`tests/test_db_backup.py`（10 項）、`tests/test_import_dialog.py`（2 項，offscreen）；
+      樣本 `tests/_import_samples.py`（假資料：重複單號、日期異常、文字數量、已刪除註記…）。
+- [x] pytest 全部 215 項通過；檢查腳本 23 支執行，21 支通過、2 支為既有失敗（與本計畫無關，見下方）。
+- [x] `tools/formal_import_trial.py`：正式 Excel 複本（%TEMP%）跑正式匯入＋重建重跑 → **一致**，兩次結果完全相同；
+      暫存資料夾已刪除；正式 Excel 與 settings.json 前後雜湊未變。
+
 ## 未完成項目
-- 無（第 2 天目標 0、A、B、C 皆完成）。
+- 無（第 3 天目標 A、B、C 皆完成）。
 - 未進版（version.py 未 bump）、未打包：依計畫留到第 5 天。
 
 ## 待使用者決定事項
 1. （第 4 天切換前）重複單號提示文字目前是「已存在 Excel 中」，SQLite 版沿用同一句；建議切換時改為「已存在紀錄中」。
 2. 報告類型非預期文字（試跑 16 筆）匯入後報告類型欄會是空白、原文另存：切換後畫面上這 16 筆的報告類型欄會從「顯示備註文字」變成「空白」。
    若希望畫面仍看得到原文，第 4 天可在編輯視窗或表格提示中顯示 `report_type_raw`。
+3. 資料庫自動備份間隔目前定為 30 分鐘（保留份數沿用設定的 keep_backups，預設 30 份）。若希望改成「每天第一次寫入」或其他間隔，第 4 天可放到設定頁。
 
-## 隔天（第 3 天）要注意
-- 第 3 天目標：正式匯入工具＋核對。可直接沿用 `excel_importer.import_excel()`／`verify_import()`，
-  再包成可交給使用者執行的工具（含核對報告 `import_report_*.txt`，已被 .gitignore 忽略）。**正式匯入建檔不在 5 天內執行**。
-- 試跑時 Excel 有效筆數為 1692（第 1 天掃描 1689）、報告類型非預期 16 筆（第 1 天 15 筆）：使用者這幾天仍持續登打，屬正常增加。
-- SQLite 版與 Excel 版刻意不同處（已寫測試）：
-  - 修改時以紀錄編號＋原單號確認身分；單號不符或已刪除 → `RecordNotFoundError`（屬 RecordConflictError，標題「資料已變動」），**不會**像 Excel 版依單號重新定位。
-  - 單號空白的紀錄也能修改／刪除（Excel 版無法）。
-  - 被其他程式鎖住時，讀取也可能失敗（DELETE 日誌模式下寫入者持有獨占鎖時）；單機單人使用影響極小。
-- UI 尚未切換：`AppContext.make_repository()` 仍回傳 Excel 版；`record_edit_dialog` 已傳 `record_id`，切換時要確認其餘畫面沒有依賴 `excel_row`。
+## 隔天（第 4 天）要注意
+- 第 4 天目標：切換＋設定頁＋備份＋匯出。
+  - 設定頁接 `ImportDialog`：連 `import_succeeded` → 寫入設定（例如新增 `db_file`）並切換；預設目標用 `default_db_path()`。
+  - `AppContext.make_repository()` 改回傳 `SqliteRecordRepository(db, backup_service=SqliteBackupService(db))`。
+  - 切換後 settings_page 的 Excel 專屬功能（工作表清單、欄位檢查、補欄位）要改成「匯出」用途或隱藏。
+- **正式匯入建檔不在 5 天內執行**（由使用者切換當天自己按）。
+- SQLite 版與 Excel 版刻意不同處（第 2 天已記，仍有效）：修改以紀錄編號＋原單號確認身分；單號空白也能修改／刪除；被鎖時讀取也可能失敗。
 - 3 支檢查腳本依規則**未執行**（會寫回 settings.json）：`entry_number_input_check.py`、`gui_smoke_check.py`、`live_final_state_check.py`。
 - 既有失敗（與本計畫無關）：`_layout_shot_check.py`、`shipment_box_stats_check.py`（預期統計卡 11 張，實際 13 張）。
-- 檢查腳本會在 %TEMP% 留下暫存資料夾（含 2 個正式檔複本），今天跑完已全部刪除。
+- 檢查腳本會在 %TEMP% 留下暫存資料夾：今天這次產生的（含 2 個正式檔複本）已逐一刪除；
+  %TEMP% 另有先前執行留下的 oqc_*／oqctool_* 資料夾（只含 sample.xlsx 假資料、無正式檔複本），
+  今天的自動清理被權限規則擋下（不允許萬用字元整批刪除共用暫存區），未處理。
 
 ## 第 1 天提出的待決定事項（第 2 天已依下方「使用者決定」實作）
 1. 重複出通單號（未刪除 8 組 16 列；含已刪除列另 4 組）：建議**全部保留匯入**，SQLite 不對單號設唯一限制，另加「重複」標記供核對。
@@ -109,3 +148,4 @@ commit：`57403d6`（程式）＋ 當天文件 commit
 ## Telegram 發送紀錄
 - 第 1 天日報 `docs/DB遷移日報_2026-11-09.md`：Exit Code 0，已完整送出（1 則訊息）。
 - 第 2 天日報 `docs/DB遷移日報_2026-11-09_第2天.md`：Exit Code 0，已完整送出（1 則訊息）。
+- 第 3 天日報 `docs/DB遷移日報_2026-11-10.md`：（發送後補記）
