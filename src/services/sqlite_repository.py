@@ -31,7 +31,8 @@ import sqlite3
 from datetime import date, datetime, timedelta
 
 from src.models.oqc_record import OQCRecord
-from src.services.record_repository import RecordRepository, duplicate_message
+from src.services.record_repository import (RecordRepository, doc_key,
+                                            duplicate_message)
 from src.services.storage_errors import (BackupFailedError,
                                          DuplicateDocumentError,
                                          RecordConflictError, StorageError,
@@ -96,11 +97,6 @@ class RecordNotFoundError(RecordConflictError):
 # ---------------------------------------------------------------------- #
 # 轉換
 # ---------------------------------------------------------------------- #
-def doc_key(document_number) -> str:
-    """單號比對鍵：與 Excel 版重複檢查相同(去頭尾空白、不分大小寫)。"""
-    return helpers.clean_text(document_number, upper=True)
-
-
 def date_to_text(value) -> str | None:
     if value is None or value == "":
         return None
@@ -413,18 +409,35 @@ class SqliteRecordRepository(RecordRepository):
     # 寫入
     # ------------------------------------------------------------------ #
     @staticmethod
-    def _check_duplicate(conn, document_number: str,
-                         exclude_id: int | None = None) -> None:
+    def _duplicate_row(conn, document_number: str,
+                       exclude_id: int | None = None):
+        """與單號重複的第一筆(未刪除)；比對鍵為 doc_key。沒有回 None。"""
         key = doc_key(document_number)
         if not key:
-            return
-        sql = "SELECT 1 FROM records WHERE deleted = 0 AND doc_key = ?"
+            return None
+        sql = "SELECT * FROM records WHERE deleted = 0 AND doc_key = ?"
         params: list = [key]
         if exclude_id is not None:
             sql += " AND id <> ?"
             params.append(exclude_id)
-        if conn.execute(sql + " LIMIT 1", params).fetchone():
+        return conn.execute(sql + " ORDER BY id LIMIT 1", params).fetchone()
+
+    @classmethod
+    def _check_duplicate(cls, conn, document_number: str,
+                         exclude_id: int | None = None) -> None:
+        if cls._duplicate_row(conn, document_number, exclude_id) is not None:
+            key = doc_key(document_number)
             raise DuplicateDocumentError(duplicate_message(key), key)
+
+    def find_duplicate(self, document_number: str,
+                       exclude_id: int | None = None) -> OQCRecord | None:
+        """唯讀查詢重複單號(存檔前彙整確認用)：不寫入、不觸發備份。"""
+        conn = self._open()
+        try:
+            row = self._duplicate_row(conn, document_number, exclude_id)
+        finally:
+            conn.close()
+        return row_to_record(row) if row is not None else None
 
     def add_record(self, record: OQCRecord, *,
                    allow_duplicate: bool = False) -> int:

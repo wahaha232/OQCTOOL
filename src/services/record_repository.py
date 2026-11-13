@@ -20,6 +20,7 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 
 from src.models.oqc_record import OQCRecord
+from src.utils import helpers
 from src.services.storage_errors import (DuplicateDocumentError,
                                          RecordConflictError, StorageError,
                                          StorageLockedError, StorageReadError)
@@ -28,13 +29,39 @@ __all__ = [
     "RecordRepository",
     "StorageError", "StorageReadError", "StorageLockedError",
     "RecordConflictError", "DuplicateDocumentError",
-    "duplicate_message",
+    "duplicate_message", "doc_key", "find_duplicate_in",
 ]
 
 
 def duplicate_message(document_number: str) -> str:
     """重複單號的說明文字(與 ValidationService 的警告文字一致)。"""
     return f"出通單號 {document_number} 已存在紀錄中，請確認是否重複登打"
+
+
+def doc_key(document_number) -> str:
+    """單號比對鍵(去頭尾空白、不分大小寫)。
+
+    存檔時的重複單號檢查(資料庫 doc_key 欄)與快速登打的即時重複提示
+    都用這個函式，確保兩邊判斷一致。
+    """
+    return helpers.clean_text(document_number, upper=True)
+
+
+def find_duplicate_in(records, document_number,
+                      exclude_id: int | None = None) -> OQCRecord | None:
+    """在已載入的紀錄中找出與 document_number 重複的第一筆；沒有回 None。
+
+    比對規則與 SqliteRecordRepository._check_duplicate 相同(doc_key)。
+    """
+    key = doc_key(document_number)
+    if not key:
+        return None
+    for rec in records or ():
+        if exclude_id is not None and rec.record_id == exclude_id:
+            continue
+        if doc_key(rec.document_number) == key:
+            return rec
+    return None
 
 
 class RecordRepository(ABC):
@@ -47,6 +74,12 @@ class RecordRepository(ABC):
     @abstractmethod
     def list_customers(self) -> list[str]:
         """回傳出現過的客戶名稱(不重複，依首次出現順序)。"""
+
+    def find_duplicate(self, document_number: str,
+                       exclude_id: int | None = None) -> OQCRecord | None:
+        """唯讀查詢：回傳與單號重複的一筆(不寫入、不備份)；沒有回 None。"""
+        return find_duplicate_in(self.list_records(), document_number,
+                                 exclude_id)
 
     @abstractmethod
     def add_record(self, record: OQCRecord, *,

@@ -9,10 +9,12 @@ from datetime import datetime
 
 from PySide6.QtCore import QDate, QTimer, QStringListModel, Qt
 from PySide6.QtGui import QKeySequence, QShortcut
-from PySide6.QtWidgets import (QApplication, QButtonGroup, QCheckBox, QComboBox,
-                               QCompleter, QFrame, QGridLayout, QHBoxLayout,
-                               QLabel, QLineEdit, QMessageBox, QPushButton,
-                               QRadioButton, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QAbstractItemView, QApplication, QButtonGroup,
+                               QCheckBox, QComboBox, QCompleter, QFrame,
+                               QGridLayout, QHBoxLayout, QHeaderView, QLabel,
+                               QLineEdit, QMessageBox, QPushButton,
+                               QRadioButton, QTableWidget, QTableWidgetItem,
+                               QToolButton, QVBoxLayout, QWidget)
 
 from src.models.oqc_record import OQCRecord
 from src.services import company_detector as cd
@@ -21,19 +23,30 @@ from src.services import validation_service as vs
 from src.services.record_repository import (DuplicateDocumentError,
                                             RecordConflictError,
                                             StorageLockedError,
-                                            StorageReadError)
+                                            StorageReadError,
+                                            find_duplicate_in)
 from src.ui.app_context import AppContext
 from src.ui.keyword_manager_dialog import prompt_new_rule
-from src.ui.keyword_warning import (confirm_keyword_warnings,
-                                    show_keyword_reminder)
+from src.ui.keyword_warning import show_keyword_reminder
+from src.ui.record_edit_dialog import RecordEditDialog
+from src.ui.save_confirm import (confirm_before_save, duplicate_item,
+                                 keyword_item, merged_box_item)
 from src.ui.widgets import NumberBox, SafeDateEdit
 from src.utils import helpers
 from src.utils.logger import get_logger
 
 log = get_logger("entry")
 
+# 設定鍵：存檔後保留客戶與出貨別(連續登打同一客戶用)，預設不勾。
+KEEP_FIELDS_KEY = "entry_keep_fields"
+
 
 class EntryPage(QWidget):
+    SAVE_BANNER_MS = 5_000          # 存檔成功提示列顯示多久後自動隱藏
+    DOC_DUP_DEBOUNCE_MS = 300       # 出通單號即時重複比對的防抖時間
+    RECENT_MAX = 5                  # 最近登打清單保留筆數(本次開啟程式後)
+    RECENT_HEADERS = ("日期", "客戶", "出通單號", "數量", "箱數", "登錄時間")
+
     def __init__(self, context: AppContext, parent=None):
         super().__init__(parent)
         self.context = context
@@ -50,6 +63,14 @@ class EntryPage(QWidget):
         # 避免同一個概念在不同頁面用不同名字造成誤解。
         # 型別維持 QDate，因為此頁日期欄位是 SafeDateEdit(QDateEdit)。
         self._today_marker = QDate.currentDate()
+        # 最近登打：本次開啟程式後存檔的紀錄(新到舊)。
+        self._recent: list[OQCRecord] = []
+        self._banner_timer = QTimer(self)
+        self._banner_timer.setSingleShot(True)
+        self._banner_timer.timeout.connect(self._hide_save_banner)
+        self._dup_timer = QTimer(self)
+        self._dup_timer.setSingleShot(True)
+        self._dup_timer.timeout.connect(self._check_doc_duplicate)
         self._build()
         self._install_shortcuts()
         self._setup_day_rollover()
@@ -115,6 +136,17 @@ class EntryPage(QWidget):
         title.setObjectName("SectionTitle")
         root.addWidget(title)
 
+        # 存檔成功提示列(取代「完成」視窗)：約 5 秒後自動隱藏。
+        self.save_banner = QLabel("")
+        self.save_banner.setObjectName("SaveBanner")
+        self.save_banner.setWordWrap(True)
+        self.save_banner.setStyleSheet(
+            "QLabel#SaveBanner{background:#E8F5E9;color:#1B5E20;"
+            "border:1px solid #66BB6A;border-radius:6px;padding:6px 10px;"
+            "font-weight:bold;}")
+        self.save_banner.hide()
+        root.addWidget(self.save_banner)
+
         container = QFrame()
         container.setObjectName("Card")
         root.addWidget(container)
@@ -164,7 +196,18 @@ class EntryPage(QWidget):
         self.doc_edit = QLineEdit()
         self.doc_edit.setPlaceholderText("例：SCO-221-26A0001")
         self.doc_edit.textChanged.connect(self._on_doc_changed)
-        grid.addWidget(self.doc_edit, 2, 1)
+        self.doc_edit.textEdited.connect(self._on_user_typing)
+        doc_box = QVBoxLayout()
+        doc_box.setSpacing(2)
+        doc_box.addWidget(self.doc_edit)
+        # 即時重複單號提示(樣式比照公司別判別的紅字)；不重複時隱藏。
+        self.doc_dup_label = QLabel("")
+        self.doc_dup_label.setObjectName("DocDuplicateHint")
+        self.doc_dup_label.setWordWrap(True)
+        self.doc_dup_label.setStyleSheet("color:#C62828;")
+        self.doc_dup_label.hide()
+        doc_box.addWidget(self.doc_dup_label)
+        grid.addLayout(doc_box, 2, 1)
 
         # 公司別 ReadOnly
         self._field_label(grid, 3, "公司別")
@@ -264,12 +307,57 @@ class EntryPage(QWidget):
         self.save_btn = QPushButton("儲存紀錄")
         self.save_btn.setObjectName("Primary")
         self.save_btn.clicked.connect(self.save_record)
-        clear_btn = QPushButton("清空")
-        clear_btn.clicked.connect(self.clear_form)
+        self.clear_btn = QPushButton("清空")
+        self.clear_btn.clicked.connect(self.clear_form)
+        # 連續登打：存檔後保留客戶與出貨別(記在設定，預設不勾)
+        self.keep_fields_chk = QCheckBox("存檔後保留客戶與出貨別")
+        self.keep_fields_chk.setToolTip(
+            "勾選時，存檔後保留：客戶名稱、出口／國內、運送方式、報告類型、日期；\n"
+            "清空：出通單號、數量、箱數、併箱，游標移到出通單號。\n"
+            "按「清空」按鈕一律全部清空。")
+        self.keep_fields_chk.setChecked(
+            self.context.settings.get_bool(KEEP_FIELDS_KEY, False))
+        self.keep_fields_chk.toggled.connect(self._on_keep_fields_toggled)
+        btn_row.addWidget(self.keep_fields_chk)
         btn_row.addStretch(1)
-        btn_row.addWidget(clear_btn)
+        btn_row.addWidget(self.clear_btn)
         btn_row.addWidget(self.save_btn)
         root.addLayout(btn_row)
+        self._build_recent(root)
+
+    def _build_recent(self, root):
+        """頁面下方「最近登打」：本次開啟程式後存檔的最近 5 筆，可收合。"""
+        head = QHBoxLayout()
+        self.recent_toggle = QToolButton()
+        self.recent_toggle.setCheckable(True)
+        self.recent_toggle.setChecked(True)
+        self.recent_toggle.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
+        self.recent_toggle.setArrowType(Qt.DownArrow)
+        self.recent_toggle.setText("最近登打（本次開啟後，雙擊可編輯）")
+        self.recent_toggle.setStyleSheet(
+            "QToolButton{border:none;font-weight:bold;}")
+        self.recent_toggle.toggled.connect(self._on_recent_toggled)
+        head.addWidget(self.recent_toggle)
+        head.addStretch(1)
+        root.addLayout(head)
+
+        self.recent_table = QTableWidget(0, len(self.RECENT_HEADERS))
+        self.recent_table.setObjectName("RecentTable")
+        self.recent_table.setHorizontalHeaderLabels(list(self.RECENT_HEADERS))
+        self.recent_table.verticalHeader().setVisible(False)
+        self.recent_table.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self.recent_table.setSelectionBehavior(QAbstractItemView.SelectRows)
+        self.recent_table.setSelectionMode(QAbstractItemView.SingleSelection)
+        self.recent_table.setAlternatingRowColors(True)
+        hdr = self.recent_table.horizontalHeader()
+        hdr.setSectionResizeMode(QHeaderView.ResizeToContents)
+        hdr.setSectionResizeMode(1, QHeaderView.Stretch)
+        self.recent_table.cellDoubleClicked.connect(
+            self._on_recent_double_clicked)
+        row_h = self.recent_table.verticalHeader().defaultSectionSize()
+        head_h = hdr.sizeHint().height()
+        self.recent_table.setFixedHeight(head_h + row_h * self.RECENT_MAX + 6)
+        root.addWidget(self.recent_table)
     def _field_label(self, grid, row, text):
         lbl = QLabel(text)
         lbl.setObjectName("FieldLabel")
@@ -314,6 +402,9 @@ class EntryPage(QWidget):
             self.doc_edit.setText(upper)
             self.doc_edit.setCursorPosition(min(cur, len(upper)))
             self.doc_edit.blockSignals(False)
+
+        # 即時重複單號：防抖 300ms 後才比對(連續打字不重複計算)
+        self._dup_timer.start(self.DOC_DUP_DEBOUNCE_MS)
 
         if not upper:
             self._company_detected = cd.CompanyDetectionResult(None, None, "empty")
@@ -376,7 +467,140 @@ class EntryPage(QWidget):
         self.merged_box_edit.clear()
         self._company_detected = cd.CompanyDetectionResult(None, None, "empty")
         self._set_company_state("", "請先輸入出通單號。", warn=False)
+        self._hide_doc_duplicate()
         self._sync_created_at_label()
+
+    def _clear_for_next(self):
+        """存檔後保留客戶與出貨別：只清空出通單號、數量、箱數、併箱。
+
+        保留：客戶名稱、出口／國內、運送方式、報告類型、日期。
+        客戶名稱雖然保留，但「已提醒」狀態要重置——下一筆存檔時仍會檢查
+        客戶名稱規則(放在彙整確認視窗)，避免一次提醒後整串都不再警告。
+        """
+        self._reminder_timer.stop()
+        self._pending_reminder_hits = []
+        self._last_committed_customer = None
+        self._reminded_customer = None
+        self.doc_edit.clear()
+        self.quantity_edit.setValue(0)
+        self.box_edit.setValue(0)
+        self.merged_box_edit.clear()
+        self._company_detected = cd.CompanyDetectionResult(None, None, "empty")
+        self._set_company_state("", "請先輸入出通單號。", warn=False)
+        self._hide_doc_duplicate()
+        self._sync_created_at_label()
+        self.doc_edit.setFocus(Qt.OtherFocusReason)
+
+    def _on_keep_fields_toggled(self, checked: bool):
+        """勾選狀態立即記到設定；存檔失敗就把勾選還原成實際生效的值。"""
+        if not self.context.settings.set_and_save(KEEP_FIELDS_KEY, bool(checked)):
+            self.keep_fields_chk.blockSignals(True)
+            self.keep_fields_chk.setChecked(not checked)
+            self.keep_fields_chk.blockSignals(False)
+            log.warning("無法儲存「存檔後保留客戶與出貨別」設定")
+
+    # ---------- 即時重複單號提示 ----------
+    def _check_doc_duplicate(self):
+        """比對已載入的紀錄；重複就在單號欄下方顯示紅字(只是提示)。
+
+        比對規則沿用 record_repository.find_duplicate_in(doc_key)，
+        與存檔時資料庫的重複單號檢查相同(去頭尾空白、不分大小寫)。
+        """
+        dup = find_duplicate_in(self.context.current_records,
+                                self.doc_edit.text())
+        if dup is None:
+            self._hide_doc_duplicate()
+            return
+        self.doc_dup_label.setText(
+            f"⚠ 此單號已登打過（日期 {dup.display_date or '未填'}）")
+        self.doc_dup_label.show()
+
+    def _hide_doc_duplicate(self):
+        self._dup_timer.stop()
+        self.doc_dup_label.clear()
+        self.doc_dup_label.hide()
+
+    # ---------- 存檔成功提示列 ----------
+    def _show_save_banner(self, rec: OQCRecord):
+        text = (f"✓ 已儲存　出通單號：{rec.document_number}　公司：{rec.company}"
+                f"　登錄時間：{rec.display_created_at}"
+                f"{self._num_summary(rec)}")
+        self.save_banner.setText(text)
+        self.save_banner.show()
+        self._banner_timer.start(self.SAVE_BANNER_MS)
+
+    def _hide_save_banner(self):
+        self._banner_timer.stop()
+        self.save_banner.hide()
+
+    def _on_user_typing(self, _text: str = ""):
+        """開始輸入下一筆 → 上一筆的成功提示列立即收起。"""
+        if self.save_banner.isVisible():
+            self._hide_save_banner()
+
+    # ---------- 最近登打 ----------
+    def _on_recent_toggled(self, expanded: bool):
+        self.recent_toggle.setArrowType(Qt.DownArrow if expanded
+                                        else Qt.RightArrow)
+        self.recent_table.setVisible(expanded)
+
+    def _add_recent(self, rec: OQCRecord):
+        if rec.record_id is not None:
+            self._recent = [r for r in self._recent
+                            if r.record_id != rec.record_id]
+        self._recent.insert(0, rec)
+        del self._recent[self.RECENT_MAX:]
+        self._sync_recent()
+
+    def _sync_recent(self):
+        """以 context.current_records 的最新內容更新清單；已刪除者移除。
+
+        讀取資料失敗(last_error)時保留原內容，不誤刪。
+        """
+        if self.context.last_error is None and self._recent:
+            by_id = {r.record_id: r for r in self.context.current_records
+                     if r.record_id is not None}
+            fresh = []
+            for r in self._recent:
+                if r.record_id is None:
+                    fresh.append(r)
+                elif r.record_id in by_id:
+                    fresh.append(by_id[r.record_id])
+                # 不在目前紀錄中 → 已被刪除，從清單移除
+            self._recent = fresh
+        self._render_recent()
+
+    def _render_recent(self):
+        t = self.recent_table
+        t.setRowCount(len(self._recent))
+        for i, r in enumerate(self._recent):
+            values = (r.display_date, r.customer or "", r.document_number or "",
+                      helpers.format_qty(r.quantity) if r.quantity else "",
+                      f"{r.box_count:,}" if r.box_count else "",
+                      r.display_created_at or "—")
+            for c, v in enumerate(values):
+                item = QTableWidgetItem(str(v))
+                if c == 0:
+                    item.setData(Qt.UserRole, r.record_id)
+                if c in (3, 4):
+                    item.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
+                t.setItem(i, c, item)
+
+    def _on_recent_double_clicked(self, row: int, _col: int = 0):
+        if not (0 <= row < len(self._recent)):
+            return
+        rid = self._recent[row].record_id
+        rec = next((r for r in self.context.current_records
+                    if r.record_id == rid), None) if rid is not None else None
+        if rec is None:
+            QMessageBox.information(self, "找不到紀錄",
+                                    "這筆紀錄已不存在（可能已被刪除）。")
+            self._sync_recent()
+            return
+        dlg = RecordEditDialog(rec, self.context, parent=self)
+        if dlg.exec():
+            self.refresh_data()
+            self._refresh_other_pages()
 
     def _prompt_rule(self, scope: str, keyword: str, match: str,
                      reason: str = "") -> bool:
@@ -520,6 +744,9 @@ class EntryPage(QWidget):
 
     def refresh_data(self):
         self._update_customer_suggestions()
+        self._sync_recent()
+        if self.doc_edit.text().strip():
+            self._check_doc_duplicate()
     # ---------- 取值與儲存 ----------
     def _collect_record(self) -> OQCRecord:
         d = self.date_edit.date().toPython()
@@ -599,10 +826,19 @@ class EntryPage(QWidget):
                 return
             rec.company = chosen
 
-        # 關鍵字警告：在**任何資料讀寫之前**比對；取消即中止本次操作
-        # (不載入、不備份、不寫入)。多個命中已於 confirm_keyword_warnings 彙整。
-        # 公司欄在此先以判別結果補齊(known 前綴先前尚未指派)，供比對使用。
+        # known 前綴：統一以判別結果寫入(上述 no_prefix 已用使用者選定之 rec.company)
+        if det.status == "known":
+            rec.company = det.company or rec.company
         rec.company = rec.company or (det.company or "")
+
+        # 驗證必填欄位／公司別(不需讀資料)：有錯誤直接擋下，不必先問確認。
+        result = vs.validate_for_save(rec, is_new=True)
+        if result.has_error:
+            QMessageBox.warning(self, "無法儲存", result.error_text())
+            return
+
+        # ---- 存檔前確認：先收集全部項目，彙整成一個視窗 ----
+        # 1) 關鍵字警告(在任何寫入之前比對)。
         hits = kws.check_record(rec, ctx.settings)
         # 客戶名稱在輸入當下已提醒過 → 存檔時不再重複擋同一批規則；
         # 其他範圍(出通單號／公司／報告類型)與尚未提醒的規則照常檢查。
@@ -612,70 +848,67 @@ class EntryPage(QWidget):
         # 存檔流程接手：取消尚未顯示的即時提醒，避免存檔完成後才彈出。
         self._reminder_timer.stop()
         self._pending_reminder_hits = []
-        if hits and not confirm_keyword_warnings(self, hits, "新增紀錄"):
-            return
-
-        # 併箱驗證：同一代號若已用於不同客戶名稱 → 警告(可繼續)
+        # 2) 併箱驗證：同一代號若已用於不同客戶名稱 → 提醒(可繼續)
         conflict = helpers.merged_box_conflict(ctx.current_records, rec)
-        if conflict and QMessageBox.question(
-                self, "併箱代號提醒", conflict + "\n\n仍要儲存嗎？",
-                QMessageBox.Yes | QMessageBox.No) != QMessageBox.Yes:
+        # 3) 重複單號：唯讀查詢資料庫(不寫入、不備份)，規則與寫入時相同。
+        try:
+            repo = ctx.make_repository()
+            existing = repo.find_duplicate(rec.document_number)
+        except Exception as exc:
+            self._show_storage_error(exc)
+            return
+        items = [keyword_item(hits), merged_box_item(conflict)]
+        if existing is not None:
+            items.append(duplicate_item(rec.document_number, existing))
+        # 取消 → 中止本次操作：尚未寫入、也尚未觸發備份。
+        if not confirm_before_save(self, items, "新增紀錄"):
             return
 
-        # 驗證必填欄位／公司別(不需讀資料)。重複單號由 repository 在
-        # 同一個資料庫交易內檢查並寫入。
-        result = vs.validate_for_save(rec, is_new=True)
-        if result.has_error:
-            QMessageBox.warning(self, "無法儲存", result.error_text())
-            return
-
-        # known 前綴：統一以判別結果寫入(上述 no_prefix 已用使用者選定之 rec.company)
-        if det.status == "known":
-            rec.company = det.company or rec.company
         try:
             # 寫入前自動備份由儲存層處理(make_repository 帶入備份服務)。
-            repo = ctx.make_repository()
+            # 已確認過重複單號 → allow_duplicate；否則儲存層仍會在同一個
+            # 交易內再檢查一次(防止確認後到寫入前被別人搶先登打同單號)。
             try:
-                repo.add_record(rec)
-            except DuplicateDocumentError as dup:
-                reply = QMessageBox.question(
-                    self, "重複單號",
-                    f"{dup}\n\n仍要新增嗎？",
-                    QMessageBox.Yes | QMessageBox.No)
-                if reply != QMessageBox.Yes:
+                repo.add_record(rec, allow_duplicate=existing is not None)
+            except DuplicateDocumentError:
+                if not confirm_before_save(
+                        self, [duplicate_item(rec.document_number)], "新增紀錄"):
                     return
                 repo.add_record(rec, allow_duplicate=True)
-        except StorageReadError as exc:
+        except Exception as exc:
+            self._show_storage_error(exc)
+            return
+
+        ctx.reload()
+        self._add_recent(rec)
+        self._refresh_other_pages()
+        # 成功不再跳「完成」視窗，改在頁面上方顯示提示列(約 5 秒後隱藏)。
+        self._show_save_banner(rec)
+        if self.keep_fields_chk.isChecked():
+            self._clear_for_next()
+        else:
+            self.clear_form()
+
+    def _show_storage_error(self, exc: Exception) -> None:
+        """讀寫資料庫失敗 → 一律用視窗告知(錯誤不可只用提示列)。"""
+        if isinstance(exc, StorageReadError):
             QMessageBox.warning(self, "無法讀取資料庫",
                                 f"無法讀取資料庫：{exc}\n"
                                 "請到［設定］確認資料庫位置是否正確。")
-            return
-        except StorageLockedError as exc:
+        elif isinstance(exc, StorageLockedError):
             log.error("資料庫使用中: %s", exc)
             QMessageBox.warning(self, "暫時無法存檔", str(exc))
-            return
-        except RecordConflictError as exc:
+        elif isinstance(exc, RecordConflictError):
             # 紀錄已不存在或已變動 → 不寫入，重新載入最新資料。
             log.warning("資料已變動: %s", exc)
             QMessageBox.warning(self, exc.title, str(exc))
-            ctx.reload()
-            return
-        except Exception as exc:
+            self.context.reload()
+        else:
             log.error("儲存失敗: %s", exc)
             QMessageBox.critical(
                 self, "儲存錯誤",
                 "儲存失敗（你的輸入不會被清除）。\n"
                 f"錯誤內容：{exc}")
-            return
-
-        ctx.reload()
-        self._refresh_other_pages()
-        QMessageBox.information(self, "完成",
-                                f"✓ OQC 紀錄已成功儲存\n"
-                                f"出通單號：{rec.document_number}\n公司：{rec.company}"
-                                f"\n登錄時間：{rec.display_created_at}"
-                                f"{self._num_summary(rec)}")
-        self.clear_form()
 
     @staticmethod
     def _num_summary(rec: OQCRecord) -> str:

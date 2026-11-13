@@ -102,6 +102,7 @@ DEFAULTS = {
     "theme": "light",
     "keyword_warning_enabled": True, # 關鍵字警告總開關(規則清單為空時無影響)
     "keyword_warnings": [],          # 關鍵字警告規則清單(list[dict])，見 keyword_service
+    "entry_keep_fields": False,     # 快速登打：存檔後保留客戶與出貨別(連續登打)
 }
 
 

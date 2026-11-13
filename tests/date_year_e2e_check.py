@@ -106,8 +106,10 @@ def main() -> int:
         (ep.QMessageBox.warning, ep.QMessageBox.information,
          ep.QMessageBox.question, ep.QMessageBox.critical) = orig
     print(f"  save_record() = {saved} | 對話框: {seen}")
-    if "info" not in seen or seen.get("warn") or seen.get("err"):
-        print("  [BAD] 存檔未成功（有警告或錯誤）")
+    # 2026/11 介面最佳化：存檔成功不再跳「完成」視窗，改顯示頁面提示列。
+    if (page.save_banner.isHidden() or seen.get("info")
+            or seen.get("warn") or seen.get("err")):
+        print("  [BAD] 存檔未成功（有警告或錯誤，或未顯示成功提示列）")
         return 1
     print("  [OK ] 存檔成功")
 

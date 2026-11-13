@@ -23,7 +23,8 @@ from src.services.record_repository import (DuplicateDocumentError,
                                             StorageLockedError,
                                             StorageReadError)
 from src.ui.app_context import AppContext
-from src.ui.keyword_warning import confirm_keyword_warnings
+from src.ui.save_confirm import (confirm_before_save, duplicate_item,
+                                 keyword_item, merged_box_item)
 from src.ui.widgets import NumberBox, SafeDateEdit
 from src.utils import helpers
 
@@ -364,25 +365,37 @@ class RecordEditDialog(QDialog):
                 QMessageBox.Yes | QMessageBox.No)
             if reply != QMessageBox.Yes:
                 return
-        # 關鍵字警告：在**任何資料讀寫之前**比對；取消即中止本次操作
-        # (不載入、不寫入)。多個命中已於 confirm_keyword_warnings 彙整。
-        hits = kws.check_record(newrec, self.context.settings)
-        if hits and not confirm_keyword_warnings(self, hits, "編輯紀錄"):
-            return
-        # 併箱驗證：同一代號若已用於不同客戶名稱 → 警告(可繼續)
-        conflict = helpers.merged_box_conflict(self.context.current_records, newrec)
-        if conflict and QMessageBox.question(
-                self, "併箱代號提醒", conflict + "\n\n仍要儲存嗎？",
-                QMessageBox.Yes | QMessageBox.No) != QMessageBox.Yes:
-            return
-        # 驗證必填欄位／公司別(不需讀檔)。與其他筆單號重複的檢查改由
-        # repository 在「同一次讀檔」內完成並寫入(維持單次載入)。
+        # 驗證必填欄位／公司別(不需讀檔)：有錯誤直接擋下，不必先問確認。
         result = vs.validate_for_save(newrec, is_new=False)
         if result.has_error:
             QMessageBox.warning(self, "無法儲存", result.error_text())
             return
 
-        # §16：公司別變更須使用者確認套用
+        # ---- 存檔前確認：關鍵字警告／併箱代號／重複單號彙整成一個視窗 ----
+        hits = kws.check_record(newrec, self.context.settings)
+        conflict = helpers.merged_box_conflict(self.context.current_records, newrec)
+        # 重複單號(與其他筆)：唯讀查詢，不寫入、不備份；規則與寫入時相同。
+        try:
+            repo = self.context.make_repository()
+            existing = repo.find_duplicate(newrec.document_number,
+                                           exclude_id=newrec.record_id)
+        except StorageReadError as exc:
+            QMessageBox.warning(self, "無法讀取資料庫", f"無法讀取資料庫：{exc}")
+            return
+        except StorageLockedError as exc:
+            QMessageBox.warning(self, "暫時無法存檔", str(exc))
+            return
+        except Exception as exc:
+            QMessageBox.warning(self, "讀取失敗", f"讀取失敗：{exc}")
+            return
+        items = [keyword_item(hits), merged_box_item(conflict)]
+        if existing is not None:
+            items.append(duplicate_item(newrec.document_number, existing))
+        if not confirm_before_save(self, items, "編輯紀錄"):
+            return
+
+        # §16：公司別變更須使用者確認套用(屬於「套用判別結果」的選擇，
+        # 不是警告，維持獨立視窗)。
         if self.original_company and newrec.company and \
                 newrec.company != self.original_company:
             if QMessageBox.question(
@@ -395,18 +408,15 @@ class RecordEditDialog(QDialog):
         # 寫入前自動備份由儲存層處理；若這筆紀錄已被刪除或單號已不同，
         # 儲存層會丟 RecordConflictError 予以擋下。
         try:
-            repo = self.context.make_repository()
-        except Exception as exc:
-            QMessageBox.warning(self, "讀取失敗", f"讀取失敗：{exc}")
-            return
-        try:
             try:
                 repo.update_record(newrec.record_id, newrec,
-                                   expected_doc=self.original_doc)
-            except DuplicateDocumentError as dup:
-                if QMessageBox.question(
-                        self, "重複單號", f"{dup}\n仍要儲存嗎？",
-                        QMessageBox.Yes | QMessageBox.No) != QMessageBox.Yes:
+                                   expected_doc=self.original_doc,
+                                   allow_duplicate=existing is not None)
+            except DuplicateDocumentError:
+                # 確認後到寫入前被別人登打了同單號：再問一次(只有這一項)
+                if not confirm_before_save(
+                        self, [duplicate_item(newrec.document_number)],
+                        "編輯紀錄"):
                     return
                 repo.update_record(newrec.record_id, newrec,
                                    expected_doc=self.original_doc,

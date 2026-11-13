@@ -88,6 +88,23 @@ def patch_mboxes():
     QMessageBox.question = staticmethod(lambda *a, **k: QMessageBox.Yes)
 
 
+def kw_adapter(fn):
+    """2026/11 介面最佳化：存檔前確認改為單一彙整視窗(confirm_before_save)。
+
+    把舊式「只看關鍵字命中」的假確認函式轉成彙整視窗的替身：
+    - 有關鍵字項目 → 呼叫 fn(parent, hits, operation)，回傳值即是否儲存。
+    - 沒有關鍵字項目(只有併箱／重複單號或什麼都沒有) → 視為「仍要儲存」，
+      相當於舊版 QMessageBox.question 被替換成 Yes 的行為。
+    """
+    def wrapper(parent, items, operation):
+        items = [i for i in (items or []) if i is not None]
+        kw = [i for i in items if i.kind == "keyword"]
+        if not kw:
+            return True
+        return fn(parent, kw[0].payload, operation)
+    return wrapper
+
+
 def pump(app):
     """讓 0ms 的延後提醒有機會執行(不阻塞)。"""
     app.processEvents()
@@ -167,7 +184,7 @@ def main() -> int:
             captured.append((operation, list(hits)))
             return True
 
-        entry_mod.confirm_keyword_warnings = fake_confirm
+        entry_mod.confirm_before_save = kw_adapter(fake_confirm)
         page.doc_edit.setText("SCO-KW-0100")
         page.radio_export.setChecked(True)
         page.date_edit.setDate(QDate.currentDate())
@@ -188,7 +205,7 @@ def main() -> int:
             confirmed.append([h.scope for h in hits])
             return False
 
-        entry_mod.confirm_keyword_warnings = deny_confirm
+        entry_mod.confirm_before_save = kw_adapter(deny_confirm)
         page2.customer_combo.setEditText("測試客戶A")   # 不觸發 editingFinished
         page2.doc_edit.setText("SCO-NO-0002")
         page2.radio_export.setChecked(True)
@@ -203,7 +220,7 @@ def main() -> int:
         print("\n--- 4c) 延後提醒：觸發後立刻存檔仍會正常寫入 ---")
         entry_mod.show_keyword_reminder = (
             lambda parent, hits: shows.append(list(hits)))
-        entry_mod.confirm_keyword_warnings = lambda *a, **k: True
+        entry_mod.confirm_before_save = kw_adapter(lambda *a, **k: True)
         page5 = EntryPage(ctx)
         page5.customer_combo.setEditText("測試客戶A")
         page5._on_customer_committed()           # 已排入延後提醒(尚未顯示)
@@ -222,7 +239,7 @@ def main() -> int:
         assert ctx.reload()
         seed = [r for r in ctx.current_records
                 if r.document_number == "SCO-SEED"][0]
-        edit_mod.confirm_keyword_warnings = lambda *a, **k: False
+        edit_mod.confirm_before_save = kw_adapter(lambda *a, **k: False)
         dlg = RecordEditDialog(seed, ctx)
         dlg.customer_edit.setText("測試客戶A")
         dlg._validate_and_accept()
@@ -283,7 +300,7 @@ def main() -> int:
         def _no_confirm(*a, **k):
             raise AssertionError("剛加入提醒後，存檔不應再檢查客戶規則")
 
-        entry_mod.confirm_keyword_warnings = _no_confirm
+        entry_mod.confirm_before_save = kw_adapter(_no_confirm)
         page3.doc_edit.setText("SCO-P4-0005")
         page3.radio_export.setChecked(True)
         page3.date_edit.setDate(QDate.currentDate())
@@ -317,7 +334,7 @@ def main() -> int:
             raise AssertionError("停用時不應呼叫警告")
 
         entry_mod.show_keyword_reminder = _should_not_call
-        entry_mod.confirm_keyword_warnings = _should_not_call
+        entry_mod.confirm_before_save = kw_adapter(_should_not_call)
         assert ctx.reload()
         before3 = count(xlsx)
         page4 = EntryPage(ctx)
@@ -339,7 +356,7 @@ def main() -> int:
         save_checks = []
         entry_mod.show_keyword_reminder = (
             lambda parent, hits: mouse_shows.append(list(hits)))
-        entry_mod.confirm_keyword_warnings = (
+        entry_mod.confirm_before_save = kw_adapter(
             lambda parent, hits, op:
             (save_checks.append([h.scope for h in hits]) or True))
 
@@ -396,7 +413,7 @@ def main() -> int:
             lambda *a, **k: info_msgs.append(a))
         entry_mod.prompt_new_rule = (
             lambda *a, **k: (prompt_calls.append(a) or False))
-        entry_mod.confirm_keyword_warnings = (
+        entry_mod.confirm_before_save = kw_adapter(
             lambda parent, hits, op:
             (add_save_checks.append([h.scope for h in hits]) or True))
 
@@ -479,7 +496,7 @@ def main() -> int:
         mouse_shows.clear()
         entry_mod.show_keyword_reminder = (
             lambda parent, hits: mouse_shows.append(list(hits)))
-        entry_mod.confirm_keyword_warnings = lambda *a, **k: True
+        entry_mod.confirm_before_save = kw_adapter(lambda *a, **k: True)
         page_tab = EntryPage(ctx)
         page_tab.show()
         QTest.qWait(50)
