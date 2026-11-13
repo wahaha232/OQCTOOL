@@ -81,8 +81,9 @@ def main():
     check("數量附註含未填筆數",
           "另有 1 筆未填數量" in page.card_frames["qty"]._sub.text(),
           f"→ {page.card_frames['qty']._sub.text()!r}")
-    check("AIR 附註：出口未填運送方式 1 筆",
-          "1 筆出口未填運送方式" in page.card_frames["air"]._sub.text())
+    # 第 2 天：出口未填運送方式改為總覽分頁的獨立卡片
+    check("出口未填運送方式卡 = 1", page.cards["transport_none"].text() == "1",
+          f"→ {page.cards['transport_none'].text()}")
     check("件數附註：出口/國內全有填 → 不顯示",
           page.card_frames["month"]._sub.text() == "")
     check("開頁不寫設定檔", not os.path.exists(sp))

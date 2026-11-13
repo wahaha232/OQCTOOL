@@ -62,9 +62,10 @@ def main():
     stats.show()
     app.processEvents()
     # 2026/11 統計改善：全頁依「統計期間」計算，移除今日與「全部」件數卡。
-    # 10 = 件數/出口件數/國內件數/數量/箱數(5)
-    #      + 出口箱數/國內箱數/紙本＋電子/出口 AIR/出口 BOAT(5)
-    assert len(stats.cards) == 10, (len(stats.cards), list(stats.cards))
+    # 14 = 摘要 件數/出口件數/國內件數/數量/箱數(5)
+    #      + 總覽分頁 出口箱數/國內箱數/AIR/BOAT/未填運送方式(5)
+    #      + 報告類型 紙本/電子/紙本＋電子/未填(4)   (統計改善第 2 天)
+    assert len(stats.cards) == 14, (len(stats.cards), list(stats.cards))
     for key in ("exp_box", "dom_box", "exp", "dom", "both"):
         assert key in stats.cards, key
     print("統計卡片數:", len(stats.cards), list(stats.cards))

@@ -1,6 +1,6 @@
 """
 統計分析(提示詞 §31-34)
-Dashboard：公司別/客戶/出口國內/報告類型；由目前資料庫讀取之紀錄計算。
+Dashboard：公司別/客戶/出口國內/報告類型；由目前資料庫讀取之紀錄計算(只讀)。
 
 2026/11 統計改善第 1 天：
   - 頂端「統計期間」：快捷「本月／上月／本季／今年／全部」＋自訂起訖日期，
@@ -10,6 +10,13 @@ Dashboard：公司別/客戶/出口國內/報告類型；由目前資料庫讀�
   - 資料完整度：期間內未填箱數／數量／出口國內／運送方式的筆數顯示在卡片附註。
   - 客戶名稱歸併(全形/空白/大小寫不同的寫法合併統計)，並提示合併了哪些寫法。
 
+2026/11 統計改善第 2 天：
+  - 摘要卡(件數／箱數／數量)加「與上一期相比」增減數與百分比(上一期為 0 顯示「—」)。
+  - 明細改為分頁：總覽(出貨別箱數、運送方式、報告類型)／客戶／公司／月趨勢。
+  - 客戶表與公司表欄位：名稱、件數、出口、國內、箱數、數量；可點表頭排序
+    (預設依件數降冪)；客戶表可切換「前 12 名／全部」。
+  - 月趨勢：期間涵蓋的每月一列；期間不足 2 個月時改顯示最近 12 個月。
+
 > 語意提醒：「件數」= 紀錄筆數(1 筆 = 1 件)；「箱數」= 箱數欄位加總(併箱去重)。
 """
 from __future__ import annotations
@@ -17,18 +24,22 @@ from __future__ import annotations
 from datetime import date
 
 from PySide6.QtCore import QDate, Qt
-from PySide6.QtWidgets import (QButtonGroup, QFrame, QGridLayout, QHBoxLayout,
-                               QLabel, QPushButton, QTableWidget, QVBoxLayout,
+from PySide6.QtWidgets import (QButtonGroup, QComboBox, QFrame, QGridLayout,
+                               QHBoxLayout, QLabel, QPushButton, QTableWidget,
+                               QTableWidgetItem, QTabWidget, QVBoxLayout,
                                QWidget)
 
 from src.services.statistics_service import (DEFAULT_PERIOD, PERIOD_CUSTOM,
                                              PERIOD_KEYS, StatisticsService,
-                                             resolve_period)
+                                             format_change, format_period,
+                                             previous_period, resolve_period)
 from src.ui.app_context import AppContext
-from src.ui.widgets import SafeDateEdit, autosize, fill_row, setup_table
+from src.ui.widgets import SafeDateEdit, autosize, setup_table
 from src.utils import helpers
 
 SETTINGS_KEY = "stats_period"
+TOP_CUSTOMERS = 12
+SUMMARY_HEADERS = ["件數", "出口", "國內", "箱數", "數量"]
 
 
 def _card(title: str, grid: QGridLayout, col: int, row: int = 0,
@@ -41,7 +52,7 @@ def _card(title: str, grid: QGridLayout, col: int, row: int = 0,
     card = QFrame()
     card.setObjectName("Card")
     v = QVBoxLayout(card)
-    v.setContentsMargins(12, 8, 12, 8)
+    v.setContentsMargins(10, 6, 10, 6)
     v.setSpacing(2)
     cap = QLabel(title)
     cap.setObjectName("FieldLabel")
@@ -51,6 +62,11 @@ def _card(title: str, grid: QGridLayout, col: int, row: int = 0,
     val.setObjectName("CardValueHi" if highlight else "CardValue")
     v.addWidget(cap)
     v.addWidget(val)
+    cmp_lbl = QLabel("")                  # 與上一期相比(第 2 天)
+    cmp_lbl.setObjectName("CardSub")
+    cmp_lbl.setAlignment(Qt.AlignCenter)
+    cmp_lbl.setVisible(False)
+    v.addWidget(cmp_lbl)
     sub = QLabel("")
     sub.setObjectName("CardSub")
     sub.setAlignment(Qt.AlignCenter)
@@ -59,9 +75,47 @@ def _card(title: str, grid: QGridLayout, col: int, row: int = 0,
     v.addWidget(sub)
     grid.addWidget(card, row, col)
     card._sub = sub                       # 附註列，供 refresh_data 使用
+    card._cmp = cmp_lbl                   # 上一期比較
     card._cap = cap                       # 標題(含期間)
     card._title = title                   # 標題原文(不含期間)
     return card, val
+
+
+class _SortItem(QTableWidgetItem):
+    """可依 UserRole 排序鍵比較的表格項目(數字欄依數值、不是文字排序)。"""
+
+    def __lt__(self, other):                       # noqa: D401
+        a, b = self.data(Qt.UserRole), other.data(Qt.UserRole)
+        if a is not None and b is not None:
+            try:
+                return a < b
+            except TypeError:
+                pass
+        return super().__lt__(other)
+
+
+def _make_cell(value, numeric: bool) -> QTableWidgetItem:
+    if numeric:
+        item = _SortItem(f"{int(value):,}")
+        item.setData(Qt.UserRole, int(value))
+        item.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
+    else:
+        item = _SortItem("" if value is None else str(value))
+        item.setData(Qt.UserRole, str(value or "").casefold())
+        item.setTextAlignment(Qt.AlignLeft | Qt.AlignVCenter)
+    return item
+
+
+def _make_table(headers, sortable: bool) -> QTableWidget:
+    t = QTableWidget(0, len(headers))
+    t.setHorizontalHeaderLabels(headers)
+    setup_table(t, right_columns=tuple(range(1, len(headers))), row_height=24)
+    if sortable:
+        hh = t.horizontalHeader()
+        hh.setSortIndicatorShown(True)
+        hh.setSortIndicator(1, Qt.DescendingOrder)      # 預設依件數降冪
+        hh.setToolTip("點表頭可排序；再點一次反向。")
+    return t
 
 
 class StatisticsPage(QWidget):
@@ -72,6 +126,8 @@ class StatisticsPage(QWidget):
             self._load_period()
         self.period_start: date | None = None
         self.period_end: date | None = None
+        self.prev_start: date | None = None
+        self.prev_end: date | None = None
         self._build()
         self._sync_period_widgets()
 
@@ -140,7 +196,8 @@ class StatisticsPage(QWidget):
     # ------------------------------------------------------------------ #
     def _build(self):
         root = QVBoxLayout(self)
-        root.setContentsMargins(18, 18, 18, 18)
+        root.setContentsMargins(18, 14, 18, 14)
+        root.setSpacing(8)
         title = QLabel("統計分析")
         title.setObjectName("SectionTitle")
         root.addWidget(title)
@@ -157,47 +214,12 @@ class StatisticsPage(QWidget):
                             "dom": dom_card, "qty": qty_card, "box": box_card}
         root.addLayout(top)
 
-        mid_row = QHBoxLayout()
-        comp_box = QFrame(); comp_box.setObjectName("Card")
-        cv = QVBoxLayout(comp_box)
-        self.company_title = QLabel("公司別統計")
-        cv.addWidget(self.company_title)
-        self.company_table = QTableWidget(0, 4)
-        self.company_table.setHorizontalHeaderLabels(["公司", "總數", "出口", "國內"])
-        setup_table(self.company_table, right_columns=(1, 2, 3), row_height=24)
-        cv.addWidget(self.company_table)
-        mid_row.addWidget(comp_box, 1)
-
-        cust_box = QFrame(); cust_box.setObjectName("Card")
-        uv = QVBoxLayout(cust_box)
-        self.customer_title = QLabel("客戶統計（前 12）")
-        uv.addWidget(self.customer_title)
-        self.customer_table = QTableWidget(0, 4)
-        self.customer_table.setHorizontalHeaderLabels(["客戶名稱", "總數", "出口", "國內"])
-        setup_table(self.customer_table, right_columns=(1, 2, 3), row_height=24)
-        uv.addWidget(self.customer_table)
-        self.merge_hint = QLabel("")
-        self.merge_hint.setObjectName("Hint")
-        self.merge_hint.setWordWrap(True)
-        self.merge_hint.setVisible(False)
-        uv.addWidget(self.merge_hint)
-        mid_row.addWidget(cust_box, 1)
-        root.addLayout(mid_row, 1)
-
-        bottom = QGridLayout()
-        (exp_box_card, eb) = _card("出口箱數", bottom, 0)
-        (dom_box_card, db) = _card("國內箱數", bottom, 1)
-        (both_card, i2) = _card("紙本＋電子", bottom, 2)
-        (air_card, airv) = _card("出口 AIR(件)", bottom, 3)
-        (boat_card, boatv) = _card("出口 BOAT(件)", bottom, 4)
-        for k, w, fr in (("exp_box", eb, exp_box_card),
-                         ("dom_box", db, dom_box_card),
-                         ("both", i2, both_card),
-                         ("air", airv, air_card),
-                         ("boat", boatv, boat_card)):
-            self.cards[k] = w
-            self.card_frames[k] = fr
-        root.addLayout(bottom)
+        self.tabs = QTabWidget()
+        self.tabs.addTab(self._make_overview_tab(), "總覽")
+        self.tabs.addTab(self._make_customer_tab(), "客戶")
+        self.tabs.addTab(self._make_company_tab(), "公司")
+        self.tabs.addTab(self._make_trend_tab(), "月趨勢")
+        root.addWidget(self.tabs, 1)
 
         # 日期年份異常提示(2026/09 修正)：與首頁／紀錄管理同步說明筆數差異來源。
         self.date_hint = QLabel("")
@@ -209,8 +231,10 @@ class StatisticsPage(QWidget):
     def _make_period_bar(self) -> QFrame:
         bar = QFrame()
         bar.setObjectName("Card")
-        row = QHBoxLayout(bar)
-        row.setContentsMargins(12, 6, 12, 6)
+        outer = QVBoxLayout(bar)
+        outer.setContentsMargins(12, 6, 12, 6)
+        outer.setSpacing(2)
+        row = QHBoxLayout()
         row.setSpacing(6)
         row.addWidget(QLabel("統計期間:"))
         self.period_buttons: dict[str, QPushButton] = {}
@@ -242,12 +266,100 @@ class StatisticsPage(QWidget):
         self._period_group.addButton(self.btn_custom)
         self.btn_custom.clicked.connect(self.apply_custom)
         row.addWidget(self.btn_custom)
-        row.addSpacing(12)
+        row.addStretch(1)
+        outer.addLayout(row)
         self.period_label = QLabel("")
         self.period_label.setObjectName("Hint")
-        row.addWidget(self.period_label)
-        row.addStretch(1)
+        self.period_label.setWordWrap(True)
+        outer.addWidget(self.period_label)
         return bar
+
+    def _make_overview_tab(self) -> QWidget:
+        w = QWidget()
+        v = QVBoxLayout(w)
+        v.setContentsMargins(8, 8, 8, 8)
+        g1 = QGridLayout()
+        cap1 = QLabel("出貨別箱數與出口運送方式")
+        cap1.setObjectName("FieldLabel")
+        v.addWidget(cap1)
+        (exp_box_card, eb) = _card("出口箱數", g1, 0)
+        (dom_box_card, db) = _card("國內箱數", g1, 1)
+        (air_card, airv) = _card("出口 AIR(件)", g1, 2)
+        (boat_card, boatv) = _card("出口 BOAT(件)", g1, 3)
+        (tn_card, tnv) = _card("出口未填運送方式(件)", g1, 4)
+        v.addLayout(g1)
+        cap2 = QLabel("報告類型(件)")
+        cap2.setObjectName("FieldLabel")
+        v.addWidget(cap2)
+        g2 = QGridLayout()
+        (paper_card, pv) = _card("紙本", g2, 0)
+        (elec_card, ev) = _card("電子", g2, 1)
+        (both_card, i2) = _card("紙本＋電子", g2, 2)
+        (rn_card, rnv) = _card("報告類型未填", g2, 3)
+        v.addLayout(g2)
+        v.addStretch(1)
+        for k, val, fr in (("exp_box", eb, exp_box_card),
+                           ("dom_box", db, dom_box_card),
+                           ("air", airv, air_card),
+                           ("boat", boatv, boat_card),
+                           ("transport_none", tnv, tn_card),
+                           ("paper", pv, paper_card),
+                           ("elec", ev, elec_card),
+                           ("both", i2, both_card),
+                           ("report_none", rnv, rn_card)):
+            self.cards[k] = val
+            self.card_frames[k] = fr
+        return w
+
+    def _make_customer_tab(self) -> QWidget:
+        w = QWidget()
+        v = QVBoxLayout(w)
+        v.setContentsMargins(8, 8, 8, 8)
+        head = QHBoxLayout()
+        self.customer_title = QLabel("客戶統計")
+        head.addWidget(self.customer_title)
+        head.addStretch(1)
+        head.addWidget(QLabel("顯示:"))
+        self.customer_scope = QComboBox()
+        self.customer_scope.addItem(f"前 {TOP_CUSTOMERS} 名", TOP_CUSTOMERS)
+        self.customer_scope.addItem("全部", None)
+        self.customer_scope.currentIndexChanged.connect(
+            lambda _i: self.refresh_data())
+        head.addWidget(self.customer_scope)
+        v.addLayout(head)
+        self.customer_table = _make_table(["客戶名稱"] + SUMMARY_HEADERS, True)
+        v.addWidget(self.customer_table, 1)
+        self.merge_hint = QLabel("")
+        self.merge_hint.setObjectName("Hint")
+        self.merge_hint.setWordWrap(True)
+        self.merge_hint.setVisible(False)
+        v.addWidget(self.merge_hint)
+        return w
+
+    def _make_company_tab(self) -> QWidget:
+        w = QWidget()
+        v = QVBoxLayout(w)
+        v.setContentsMargins(8, 8, 8, 8)
+        self.company_title = QLabel("公司別統計")
+        v.addWidget(self.company_title)
+        self.company_table = _make_table(["公司"] + SUMMARY_HEADERS, True)
+        v.addWidget(self.company_table, 1)
+        return w
+
+    def _make_trend_tab(self) -> QWidget:
+        w = QWidget()
+        v = QVBoxLayout(w)
+        v.setContentsMargins(8, 8, 8, 8)
+        self.trend_title = QLabel("月趨勢")
+        v.addWidget(self.trend_title)
+        self.trend_rule = QLabel("")
+        self.trend_rule.setObjectName("Hint")
+        self.trend_rule.setWordWrap(True)
+        v.addWidget(self.trend_rule)
+        self.trend_table = _make_table(
+            ["月份", "件數", "出口件數", "國內件數", "箱數", "數量"], False)
+        v.addWidget(self.trend_table, 1)
+        return w
 
     def _sync_period_widgets(self):
         btn = (self.btn_custom if self.period_key == PERIOD_CUSTOM
@@ -290,14 +402,23 @@ class StatisticsPage(QWidget):
         self.merge_hint.setVisible(True)
 
     @staticmethod
-    def _fill(table, rows):
-        """填入統計表(名稱 + 各項數字)：數字欄右對齊。"""
-        ncol = len(rows[0]) if rows else table.columnCount()
-        right = tuple(range(1, ncol))
+    def _fill(table: QTableWidget, rows, sortable: bool = True):
+        """填入統計表：第 0 欄文字、其餘數字(右對齊、千分位、依數值排序)。
+
+        可排序表格會保留使用者目前的排序欄與方向(預設件數降冪)。
+        """
+        hh = table.horizontalHeader()
+        sec, order = hh.sortIndicatorSection(), hh.sortIndicatorOrder()
+        table.setSortingEnabled(False)
         table.setRowCount(len(rows))
         for i, row in enumerate(rows):
-            fill_row(table, i, list(row), right_columns=right)
-        autosize(table, min_widths={0: 80, **{c: 60 for c in right}})
+            for c, val in enumerate(row):
+                table.setItem(i, c, _make_cell(val, numeric=(c > 0)))
+        if sortable:
+            table.setSortingEnabled(True)
+            table.sortItems(sec if sec >= 0 else 1, order)
+        autosize(table, min_widths={0: 120, **{c: 64
+                                               for c in range(1, table.columnCount())}})
 
     def _set_card_sub(self, key: str, text: str):
         """設定卡片附註(空字串則隱藏)。"""
@@ -308,9 +429,24 @@ class StatisticsPage(QWidget):
         sub.setText(text or "")
         sub.setVisible(bool(text))
 
+    def _set_card_cmp(self, key: str, cmp: dict | None, prev_text: str):
+        card = self.card_frames[key]
+        if cmp is None:
+            card._cmp.setText("")
+            card._cmp.setToolTip("")
+            card._cmp.setVisible(False)
+            return
+        card._cmp.setText(f"與上一期相比 {format_change(cmp)}")
+        card._cmp.setToolTip(f"上一期（{prev_text}）：{cmp['prev']:,}\n"
+                             f"本期：{cmp['cur']:,}")
+        card._cmp.setVisible(True)
+
     def _set_card_titles(self, period_text: str):
         for card in self.card_frames.values():
             card._cap.setText(f"{card._title}（{period_text}）")
+
+    def customer_top(self) -> int | None:
+        return self.customer_scope.currentData()
 
     # ------------------------------------------------------------------ #
     # 重算
@@ -322,14 +458,22 @@ class StatisticsPage(QWidget):
                                     self.custom_start, self.custom_end)
         s.set_period(start, end)
         self.period_start, self.period_end = start, end
+        self.prev_start, self.prev_end = previous_period(self.period_key,
+                                                         start, end)
         ptext = s.period_text
-        self.period_label.setText(f"目前：{self.period_key}（{ptext}）")
+        prev_text = format_period(self.prev_start, self.prev_end)
+        label = f"目前：{self.period_key}（{ptext}）"
+        if self.prev_start is not None:
+            label += f"｜上一期：{prev_text}"
+        else:
+            label += "｜全部期間不做上一期比較"
+        self.period_label.setText(label)
         self._set_card_titles(ptext)
-        self.company_title.setText(f"公司別統計（{ptext}）")
-        self.customer_title.setText(f"客戶統計（前 12，{ptext}）")
         self._set_date_hint(recs)
         comp = s.completeness()
+        cmp = s.compare_previous(self.prev_start, self.prev_end)
 
+        # ---- 摘要卡 ----
         self.cards["month"].setText(str(s.period_count()))
         self._set_card_sub("month", f"另有 {comp['ship']} 筆未填出口/國內"
                            if comp["ship"] else "")
@@ -353,22 +497,46 @@ class StatisticsPage(QWidget):
         self.cards["box"].setToolTip(f"{box:,}")
         self._set_card_sub("box", f"另有 {comp['box']} 筆未填箱數"
                            if comp["box"] else "")
+        for key, metric in (("month", "count"), ("box", "box"), ("qty", "qty")):
+            self._set_card_cmp(key, cmp[metric] if cmp else None, prev_text)
 
-        self._fill(self.company_table, s.company_stats_by_shipment())
-        self._fill(self.customer_table, s.customer_stats_by_shipment(top=12))
-        self._set_merge_hint(s.merged_customer_groups())
-
+        # ---- 總覽 ----
         bx = s.box_count_by_shipment()
         self.cards["exp_box"].setText(f"{bx['出口']:,}")
         self.cards["exp_box"].setToolTip(f"{ptext} 出口箱數合計：{bx['出口']:,}")
         self.cards["dom_box"].setText(f"{bx['國內']:,}")
         self.cards["dom_box"].setToolTip(f"{ptext} 國內箱數合計：{bx['國內']:,}")
 
-        rp = s.report_stats()
-        self.cards["both"].setText(str(rp["紙本＋電子"]))
+        tr = s.transport_summary()
+        for key, name in (("air", "AIR"), ("boat", "BOAT")):
+            self.cards[key].setText(str(tr[name]["count"]))
+            self._set_card_sub(key, f"箱數 {tr[name]['box']:,}")
+        self.cards["transport_none"].setText(str(tr["未填"]))
 
-        tr = s.transport_counts()
-        self.cards["air"].setText(str(tr["AIR"]))
-        self.cards["boat"].setText(str(tr["BOAT"]))
-        self._set_card_sub("air", f"另有 {comp['transport']} 筆出口未填運送方式"
-                           if comp["transport"] else "")
+        rp = s.report_type_counts()
+        for key, name in (("paper", "紙本"), ("elec", "電子"),
+                          ("both", "紙本＋電子"), ("report_none", "未填")):
+            self.cards[key].setText(str(rp[name]))
+
+        # ---- 客戶 / 公司 ----
+        top = self.customer_top()
+        cust_rows = s.customer_summary(top=top)
+        scope = (f"前 {top} 名" if top else f"全部 {len(cust_rows)} 位")
+        self.customer_title.setText(f"客戶統計（{scope}，{ptext}）")
+        self._fill(self.customer_table, cust_rows)
+        self._set_merge_hint(s.merged_customer_groups())
+        self.company_title.setText(f"公司別統計（{ptext}）")
+        self._fill(self.company_table, s.company_summary())
+
+        # ---- 月趨勢 ----
+        months, in_period = s.trend_months()
+        if in_period:
+            self.trend_title.setText(f"月趨勢（{ptext}）")
+            self.trend_rule.setText("所選期間涵蓋的每個月一列（只計期間內的日子）。")
+        else:
+            span = (f"{months[0][0]}/{months[0][1]:02d}～"
+                    f"{months[-1][0]}/{months[-1][1]:02d}") if months else ""
+            self.trend_title.setText(f"月趨勢（最近 12 個月：{span}）")
+            self.trend_rule.setText(
+                "所選期間少於 2 個月，改顯示最近 12 個月（整月計算）。")
+        self._fill(self.trend_table, s.month_trend(), sortable=False)

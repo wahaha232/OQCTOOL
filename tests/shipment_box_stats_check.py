@@ -128,7 +128,8 @@ def main():
         check(f"卡片 {key} 存在", key in stats.cards, f"→ {key}")
     check("不再有「全部」件數卡", "exp_all" not in stats.cards
           and "dom_all" not in stats.cards)
-    check("共 10 張卡片", len(stats.cards) == 10, f"→ {len(stats.cards)}")
+    # 第 2 天：總覽分頁新增 AIR/BOAT/未填運送方式、報告類型四項 → 共 14 張
+    check("共 14 張卡片", len(stats.cards) == 14, f"→ {len(stats.cards)}")
     check("出口件數卡 = 3", stats.cards["exp"].text() == "3",
           f"→ {stats.cards['exp'].text()}")
     check("國內件數卡 = 2", stats.cards["dom"].text() == "2",

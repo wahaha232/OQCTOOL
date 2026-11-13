@@ -31,7 +31,7 @@ import calendar
 import re
 import unicodedata
 from collections import Counter
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from typing import Iterable
 
 from src.models.oqc_record import OQCRecord
@@ -95,6 +95,63 @@ def resolve_period(key: str, today: date | datetime | None = None,
         if s is not None and e is not None:
             return (s, e) if s <= e else (e, s)
     return date(t.year, t.month, 1), t
+
+
+def shift_months(d: date, months: int) -> date:
+    """日期往前/後移 months 個月；日超過該月天數時取月底(例 3/31 → 2/28)。"""
+    idx = d.year * 12 + (d.month - 1) + months
+    y, m = divmod(idx, 12)
+    m += 1
+    return date(y, m, min(d.day, calendar.monthrange(y, m)[1]))
+
+
+def previous_period(key: str, start: date | None, end: date | None
+                    ) -> tuple[date | None, date | None]:
+    """「上一期」(第 2 天)：與所選期間對照的前一段期間；全部期間回 (None, None)。
+
+    - 本月(1 日～今天) → 上月同期(上月 1 日～上月同一天，超過月底取月底)
+    - 上月(整月)      → 再上一個月整月
+    - 本季(季初～今天) → 上一季同期
+    - 今年(1/1～今天) → 去年同期(2/29 → 2/28)
+    - 自訂及其他      → 與所選期間等長、緊接在前的期間
+    """
+    if start is None or end is None:
+        return None, None
+    if key == "本月":
+        return shift_months(start, -1), shift_months(end, -1)
+    if key == "上月":
+        ps = shift_months(start, -1)
+        return ps, month_end(ps.year, ps.month)
+    if key == "本季":
+        return shift_months(start, -3), shift_months(end, -3)
+    if key == "今年":
+        return shift_months(start, -12), shift_months(end, -12)
+    days = (end - start).days + 1
+    pe = start - timedelta(days=1)
+    return pe - timedelta(days=days - 1), pe
+
+
+def compare_values(cur: int, prev: int) -> dict:
+    """本期 vs 上一期：{"cur","prev","diff","pct"}；上一期為 0 時 pct=None(顯示「—」)。"""
+    diff = int(cur) - int(prev)
+    pct = None if not prev else diff * 100.0 / prev
+    return {"cur": int(cur), "prev": int(prev), "diff": diff, "pct": pct}
+
+
+def format_change(cmp: dict) -> str:
+    """增減文字，例「+3（+25.0%）」；上一期為 0 時「+3（—）」。"""
+    pct = "—" if cmp["pct"] is None else f"{cmp['pct']:+.1f}%"
+    return f"{cmp['diff']:+,}（{pct}）"
+
+
+def months_between(start: date, end: date) -> list[tuple[int, int]]:
+    """start～end 涵蓋的 (年, 月) 清單(含頭含尾)。"""
+    out = []
+    y, m = start.year, start.month
+    while (y, m) <= (end.year, end.month):
+        out.append((y, m))
+        y, m = (y + 1, 1) if m == 12 else (y, m + 1)
+    return out
 
 
 def format_period(start: date | None, end: date | None) -> str:
@@ -407,6 +464,138 @@ class StatisticsService:
     def this_month_transport(self) -> dict:
         t = self.today
         return self.transport_counts((t.year, t.month))
+
+    # ------------------------------------------------------------------ #
+    # 第 2 天：上一期比較
+    # ------------------------------------------------------------------ #
+    @staticmethod
+    def _totals(records) -> dict[str, int]:
+        return {"count": len(records),
+                "box": helpers.effective_box_count(records),
+                "qty": sum(int(r.quantity or 0) for r in records)}
+
+    def compare_previous(self, prev_start, prev_end) -> dict | None:
+        """本期與上一期的件數／箱數／數量比較；上一期為 None(全部期間)回 None。
+
+        回傳 {"count": cmp, "box": cmp, "qty": cmp}，cmp 見 compare_values。
+        """
+        ps, pe = _as_date(prev_start), _as_date(prev_end)
+        if ps is None or pe is None:
+            return None
+        cur = self._totals(self.records)
+        prev = self._totals(self.filter_period(self.all_records, ps, pe))
+        return {k: compare_values(cur[k], prev[k]) for k in cur}
+
+    # ------------------------------------------------------------------ #
+    # 第 2 天：月趨勢
+    # ------------------------------------------------------------------ #
+    def trend_months(self) -> tuple[list[tuple[int, int]], bool]:
+        """月趨勢要顯示的月份與是否限制在期間內。
+
+        - 期間涵蓋 ≥ 2 個月：期間內每月一列(各月只算期間內的日子)。
+        - 期間少於 2 個月：改顯示最近 12 個月(以今天所在月份為最後一月，整月計算)。
+        - 全部期間：資料中最早～最晚月份(只看合理日期，年份異常的不延伸範圍)。
+        回傳 (月份清單, in_period)。
+        """
+        start, end = self.period_start, self.period_end
+        if start is None and end is None:
+            ds = [d for d in (helpers.record_date(r) for r in self.records)
+                  if d is not None and helpers.is_plausible_date(d, self.today)]
+            if not ds:
+                return [], True
+            return months_between(min(ds), max(ds)), True
+        if start is not None and end is not None:
+            months = months_between(start, end)
+            if len(months) >= 2:
+                return months, True
+        t = _as_date(self.today)
+        first = shift_months(date(t.year, t.month, 1), -11)
+        return months_between(first, t), False
+
+    def month_trend(self) -> list[tuple[str, int, int, int, int, int]]:
+        """[(月份 'YYYY/MM', 件數, 出口件數, 國內件數, 箱數, 數量), …]，依月份升冪。"""
+        months, in_period = self.trend_months()
+        source = self.records if in_period else self.all_records
+        buckets: dict[tuple[int, int], list] = {m: [] for m in months}
+        for r in source:
+            d = helpers.record_date(r)
+            if d is None:
+                continue
+            key = (d.year, d.month)
+            if key in buckets:
+                buckets[key].append(r)
+        rows = []
+        for (y, m) in months:
+            rs = buckets[(y, m)]
+            rows.append((f"{y}/{m:02d}", len(rs),
+                         sum(1 for r in rs if r.shipment_type == "出口"),
+                         sum(1 for r in rs if r.shipment_type == "國內"),
+                         helpers.effective_box_count(rs),
+                         sum(int(r.quantity or 0) for r in rs)))
+        return rows
+
+    # ------------------------------------------------------------------ #
+    # 第 2 天：客戶 / 公司彙總(件數、出口、國內、箱數、數量)
+    # ------------------------------------------------------------------ #
+    def _name_summary(self, key_func, top: int | None = None
+                      ) -> list[tuple[str, int, int, int, int, int]]:
+        """[(名稱, 件數, 出口, 國內, 箱數, 數量), …]；依件數降冪、同件數名稱升冪。
+
+        箱數沿用 helpers.effective_box_count(同組內併箱去重)。名稱空白不列入。
+        """
+        groups: dict[str, list] = {}
+        for r in self.records:
+            name = key_func(r)
+            if name:
+                groups.setdefault(name, []).append(r)
+        rows = [(name, len(rs),
+                 sum(1 for r in rs if r.shipment_type == "出口"),
+                 sum(1 for r in rs if r.shipment_type == "國內"),
+                 helpers.effective_box_count(rs),
+                 sum(int(r.quantity or 0) for r in rs))
+                for name, rs in groups.items()]
+        rows.sort(key=lambda x: (-x[1], x[0]))
+        return rows if top is None else rows[:top]
+
+    def customer_summary(self, top: int | None = None):
+        """客戶彙總(已名稱歸併)；top=None 為全部。"""
+        return self._name_summary(self.customer_display, top=top)
+
+    def company_summary(self):
+        """公司別彙總(不截斷)。"""
+        return self._name_summary(lambda r: r.company)
+
+    # ------------------------------------------------------------------ #
+    # 第 2 天：報告類型四項、運送方式
+    # ------------------------------------------------------------------ #
+    def report_type_counts(self) -> dict[str, int]:
+        """紙本／電子／紙本＋電子／未填 件數；半形「紙本+電子」併入全形。
+
+        報告類型空白或非這三種文字的紀錄都算「未填」，四項加總＝期間件數。
+        """
+        base = self.report_stats()
+        base["未填"] = len(self.records) - sum(base.values())
+        return base
+
+    def transport_summary(self) -> dict:
+        """出口運送方式：{"AIR": {"count","box"}, "BOAT": {...}, "未填": 件數}。
+
+        只看出口紀錄；箱數沿用併箱去重(helpers.effective_box_count)。
+        """
+        groups = {"AIR": [], "BOAT": []}
+        missing = 0
+        for r in self.records:
+            if r.shipment_type != "出口":
+                continue
+            t = str(getattr(r, "transport", "") or "").strip().upper()
+            if t in groups:
+                groups[t].append(r)
+            else:
+                missing += 1
+        out = {k: {"count": len(v), "box": helpers.effective_box_count(v)}
+               for k, v in groups.items()}
+        out["未填"] = missing
+        return out
 
 
 def _sorted_desc(counter: Counter):
