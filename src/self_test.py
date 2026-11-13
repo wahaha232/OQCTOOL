@@ -13,7 +13,7 @@
   4. 快速登打新增 1 筆。
   5. 紀錄管理匯出 Excel → 用 openpyxl 讀回確認筆數與型別。
   6～8. 統計分析頁切換期間、匯出統計 Excel、空期間匯出(v1.9.0)。
-  6～8. 統計分析頁切換期間、匯出統計 Excel、空期間匯出(v1.9.0)。
+  9～11. 首頁雙擊編輯後各頁同步、紀錄管理篩選、匯出篩選結果(v1.9.1)。
 結果寫到 <測試資料夾>\\self_test_result.json；全部通過回傳 0，否則 1。
 """
 from __future__ import annotations
@@ -148,6 +148,47 @@ def run(folder: str) -> int:
         empty = stats.export_to(os.path.join(folder, "stats_empty.xlsx"),
                                 quiet=True)
         check("8_空期間匯出", bool(empty) and os.path.exists(empty), empty)
+
+        # 9～11. 介面最佳化(v1.9.1)：雙擊編輯、紀錄管理篩選、匯出篩選結果
+        import dataclasses
+        from src.ui import record_edit_dialog as _edit_mod
+
+        class _FakeEdit:                       # 只在測試資料夾的資料庫改客戶名
+            def __init__(self, rec, context, parent=None):
+                self.rec, self.context = rec, context
+
+            def exec(self):
+                new = dataclasses.replace(self.rec, customer="客戶雙擊")
+                self.context.make_repository().update_record(
+                    self.rec.record_id, new,
+                    expected_doc=self.rec.document_number, allow_duplicate=True)
+                self.context.reload()
+                return 1
+        _orig_edit = _edit_mod.RecordEditDialog
+        _edit_mod.RecordEditDialog = _FakeEdit
+        try:
+            home = win.home
+            win.switch_page(0)
+            home.apply_quick_key("全部")
+            home.table.setCurrentCell(0, 0)
+            home.table.cellDoubleClicked.emit(0, 0)
+        finally:
+            _edit_mod.RecordEditDialog = _orig_edit
+        check("9_雙擊編輯並同步", any(r.customer == "客戶雙擊"
+                                      for r in win.records._rows)
+              and any(r.customer == "客戶雙擊" for r in home._range_rows))
+        rec_page = win.records
+        rec_page.clear_filters()
+        rec_page.ship_filter.setCurrentText("國內")
+        want = sum(1 for r in ctx.current_records if r.shipment_type == "國內")
+        check("10_紀錄管理篩選", len(rec_page._rows) == want
+              and rec_page.count_lbl.text().startswith(f"符合 {want} 筆"),
+              rec_page.count_lbl.text())
+        fx = os.path.join(folder, "export_filtered.xlsx")
+        nf = rec_page.export_to(fx, only_filtered=True)
+        check("11_匯出篩選結果", nf == want and openpyxl.load_workbook(fx)["NEW"].max_row
+              == want + 1, f"{nf} 筆")
+        rec_page.clear_filters()
         win.hide()
         app.processEvents()
         result["ok"] = all(s["ok"] for s in steps.values())
