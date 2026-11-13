@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import re
+import unicodedata
 from datetime import date, datetime, timedelta
 
 # ------------------------------------------------------------------ #
@@ -161,18 +162,40 @@ def report_text_to_cell_value(report_text: str | None):
 
 
 # ---------------------------------------------------------------------- #
+# 客戶名稱／併箱代號正規化(2026/11：統計頁客戶歸併與併箱共用同一個函式)
+# ---------------------------------------------------------------------- #
+_WS = re.compile(r"\s+")
+
+
+def customer_group_key(name) -> str:
+    """客戶分組鍵：NFKC(全形→半形)＋去頭尾空白＋連續空白合併＋casefold。
+
+    統計頁客戶歸併、併箱去重、併箱代號衝突提醒都用這一個函式，不另寫一套。
+    """
+    text = unicodedata.normalize("NFKC", str(name or ""))
+    return _WS.sub(" ", text).strip().casefold()
+
+
+def merged_code_key(code) -> str:
+    """併箱代號比對鍵：NFKC(全形→半形)＋去除所有空白＋casefold。"""
+    text = unicodedata.normalize("NFKC", str(code or ""))
+    return _WS.sub("", text).casefold()
+
+
+# ---------------------------------------------------------------------- #
 # 箱數統計(併箱去重，2026/10)
 # ---------------------------------------------------------------------- #
 def _merged_key(record):
     """併箱群組鍵：同 (客戶名稱, 日期, 併箱代號) 視為同一箱（不分大小寫）。
 
     代號空白回 None。含「日期」是為了避免同客戶、同代號跨日被誤併成 1 箱；
-    大小寫以 casefold 正規化，避免 ABC/a1 與 abc/A1 被拆成兩箱。
+    2026/11：客戶名稱用 customer_group_key、代號用 merged_code_key 正規化
+    (全形/半形、多餘空白、大小寫不同視為同一個)，只影響計算，不改資料。
     """
-    code = str(getattr(record, "merged_box", "") or "").strip()
+    code = merged_code_key(getattr(record, "merged_box", ""))
     if not code:
         return None
-    cust = str(getattr(record, "customer", "") or "").strip().casefold()
+    cust = customer_group_key(getattr(record, "customer", ""))
     d = getattr(record, "date", None)
     if d is None:
         dkey = ""
@@ -181,7 +204,7 @@ def _merged_key(record):
             dkey = d.date().isoformat()
         except AttributeError:
             dkey = d.isoformat()
-    return (cust, dkey, code.casefold())
+    return (cust, dkey, code)
 
 
 def effective_box_count(records) -> int:
@@ -225,7 +248,8 @@ def merged_box_conflict(records, record) -> str:
     規則：同一「併箱代號」若已用於**不同客戶名稱**（或不同出貨別）的列，
     會造成箱數統計誤差。回傳提示文字；無衝突或未填代號回 ""。
     - 編輯既有列時以 excel_row 排除「修改前的自己」，避免假衝突。
-    - 代號／客戶名稱以 casefold 比對(不分大小寫)。
+    - 代號以 merged_code_key、客戶名稱以 customer_group_key 比對
+      (2026/11：只差全形/半形、空白、大小寫視為同一個，不再誤報)。
     """
     code = str(getattr(record, "merged_box", "") or "").strip()
     cust = str(getattr(record, "customer", "") or "").strip()
@@ -238,10 +262,10 @@ def merged_box_conflict(records, record) -> str:
             continue
         if target_row is not None and getattr(r, "excel_row", None) == target_row:
             continue                          # 編輯既有列 → 排除修改前的自己
-        if str(getattr(r, "merged_box", "") or "").strip().casefold() != code.casefold():
+        if merged_code_key(getattr(r, "merged_box", "")) != merged_code_key(code):
             continue
         rc = str(getattr(r, "customer", "") or "").strip()
-        if rc and rc.casefold() != cust.casefold():
+        if rc and customer_group_key(rc) != customer_group_key(cust):
             return (f"併箱代號「{code}」已用於不同客戶（{rc}），\n"
                     f"此筆客戶為「{cust}」。不同客戶不會被算成同一箱。")
         rs = str(getattr(r, "shipment_type", "") or "").strip()

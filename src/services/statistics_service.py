@@ -175,10 +175,8 @@ def format_period(start: date | None, end: date | None) -> str:
 # ---------------------------------------------------------------------- #
 # 客戶名稱歸併(純函式)
 # ---------------------------------------------------------------------- #
-def customer_group_key(name) -> str:
-    """客戶分組鍵：NFKC(全形→半形)＋去頭尾空白＋連續空白合併＋casefold。"""
-    text = unicodedata.normalize("NFKC", str(name or ""))
-    return _WS.sub(" ", text).strip().casefold()
+# 2026/11：搬到 helpers 與併箱共用；此處保留同名以相容既有呼叫。
+customer_group_key = helpers.customer_group_key
 
 
 def build_customer_aliases(records) -> dict[str, dict]:

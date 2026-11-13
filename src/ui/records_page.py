@@ -9,15 +9,20 @@
   - 固定表頭、hover、單列選取、一致行高；長文字以 tooltip 補足。
   - 空白欄位一律以「—」呈現(整表一致，不混用空白/N/A/-)。
   ※ 僅呈現層調整：篩選、排序邏輯未變。
+
+介面最佳化第 2 天(2026/11)：
+  - 新增篩選：日期區間(可留空)、出口／國內、報告類型；多條件為 AND；
+    「清除篩選」；標題列顯示「符合 N 筆」。篩選條件不記在設定。
+  - 雙擊列或按 Enter 開啟編輯；重繪時保留選取列與捲動位置。
 """
 from __future__ import annotations
 
 import os
-from datetime import datetime
+from datetime import date, datetime
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QDate, Qt
 from PySide6.QtGui import QKeySequence, QShortcut
-from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog,
+from PySide6.QtWidgets import (QCheckBox, QComboBox, QDateEdit, QDialog,
                                QDialogButtonBox, QFileDialog, QHBoxLayout,
                                QLabel, QLineEdit, QMessageBox, QPushButton,
                                QRadioButton, QTableWidget, QTableWidgetItem,
@@ -36,6 +41,22 @@ log = get_logger("records")
 COLUMNS = ["月份", "日期", "客戶名稱", "公司", "出通單號", "出口/國內",
            "報告類型", "數量（K）", "箱數", "登錄時間"]
 FILTER_KEYS = ["全部", "力禾", "力垣", "健略", "交邦", "日電貿", "通盛"]
+# 2026/11 介面最佳化第 2 天：新增篩選(多個條件為 AND；不記在設定)
+SHIP_FILTERS = ["全部", "出口", "國內", "未填"]
+REPORT_FILTERS = ["全部", "紙本", "電子", "紙本＋電子", "未填"]
+# 日期欄「留空」以最小日期表示(顯示「不限」)
+_BLANK_QDATE = QDate(2000, 1, 1)
+
+
+def _report_key(text) -> str:
+    """報告類型歸類：紙本／電子／紙本＋電子(半形 + 併入)／未填。"""
+    t = str(text or "").strip().replace("+", "＋")
+    return t if t in ("紙本", "電子", "紙本＋電子") else "未填"
+
+
+def _ship_key(text) -> str:
+    t = str(text or "").strip()
+    return t if t in ("出口", "國內") else "未填"
 
 # 欄位語意(供對齊/字體規則使用)
 C_MONTH, C_DATE, C_CUSTOMER, C_COMPANY = 0, 1, 2, 3
@@ -113,6 +134,7 @@ class RecordsPage(QWidget):
         self.context = context
         self._rows = []          # 目前篩選後的紀錄清單
         self._build()
+        self._update_count_label()
 
     def _build(self):
         root = QVBoxLayout(self)
@@ -135,6 +157,34 @@ class RecordsPage(QWidget):
         top.addWidget(self.company_filter)
         root.addLayout(top)
 
+        # 第二列篩選：日期區間 / 出口國內 / 報告類型 / 清除 / 符合筆數
+        f2 = QHBoxLayout()
+        f2.addWidget(QLabel("日期:"))
+        self.date_from = self._make_blank_date("起日(留空＝不限)")
+        f2.addWidget(self.date_from)
+        f2.addWidget(QLabel("～"))
+        self.date_to = self._make_blank_date("迄日(留空＝不限)")
+        f2.addWidget(self.date_to)
+        f2.addWidget(QLabel("出口/國內:"))
+        self.ship_filter = QComboBox()
+        self.ship_filter.addItems(SHIP_FILTERS)
+        self.ship_filter.currentIndexChanged.connect(self.apply_filter)
+        f2.addWidget(self.ship_filter)
+        f2.addWidget(QLabel("報告類型:"))
+        self.report_filter = QComboBox()
+        self.report_filter.addItems(REPORT_FILTERS)
+        self.report_filter.currentIndexChanged.connect(self.apply_filter)
+        f2.addWidget(self.report_filter)
+        self.clear_btn = QPushButton("清除篩選")
+        self.clear_btn.setToolTip("清除搜尋文字與所有篩選條件，回到全部紀錄。")
+        self.clear_btn.clicked.connect(self.clear_filters)
+        f2.addWidget(self.clear_btn)
+        f2.addStretch(1)
+        self.count_lbl = QLabel("")
+        self.count_lbl.setObjectName("CountBadge")
+        f2.addWidget(self.count_lbl)
+        root.addLayout(f2)
+
         self.table = QTableWidget(0, len(COLUMNS))
         self.table.setHorizontalHeaderLabels(COLUMNS)
         # 共用表格設定：固定表頭、單列選取、hover、一致行高(P0-4/P0-5/P0-6/P0-7)
@@ -142,6 +192,12 @@ class RecordsPage(QWidget):
                     center_columns=CENTER_COLS, right_columns=RIGHT_COLS,
                     row_height=26)
         self.table.setSortingEnabled(True)
+        # 雙擊列 / 選取列按 Enter ＝ 開啟編輯(與「修改/查看」相同)
+        self.table.cellDoubleClicked.connect(lambda _r, _c: self.edit_selected())
+        for key in ("Return", "Enter"):
+            sc = QShortcut(QKeySequence(key), self.table)
+            sc.setContext(Qt.WidgetShortcut)
+            sc.activated.connect(self.edit_selected)
         root.addWidget(self.table, 1)
 
         btn = QHBoxLayout()
@@ -158,9 +214,76 @@ class RecordsPage(QWidget):
         self.delete_btn.clicked.connect(self.delete_selected)
         btn.addWidget(self.delete_btn)
         export_btn = QPushButton("匯出 Excel")
+        export_btn.setToolTip(
+            "匯出目前畫面的篩選結果(搜尋、公司、日期、出口/國內、報告類型)；\n"
+            "有設定篩選時預設就是篩選結果，也可在下一步改選「全部紀錄」。\n"
+            "一律產生新的 Excel 檔，不會修改任何資料。")
         export_btn.clicked.connect(self.export_excel)
+        self.export_btn = export_btn
         btn.addWidget(export_btn)
         root.addLayout(btn)
+    # ------------------------------------------------------------------ #
+    # 篩選
+    # ------------------------------------------------------------------ #
+    def _make_blank_date(self, tip: str) -> QDateEdit:
+        de = QDateEdit()
+        de.setCalendarPopup(True)
+        de.setDisplayFormat("yyyy/MM/dd")
+        de.setMinimumDate(_BLANK_QDATE)
+        de.setSpecialValueText("不限")
+        de.setDate(_BLANK_QDATE)
+        de.setMinimumWidth(110)
+        de.setToolTip(tip + "；選「不限」或按「清除篩選」即取消。")
+        de.dateChanged.connect(lambda _d: self.apply_filter())
+        return de
+
+    @staticmethod
+    def _date_value(edit: QDateEdit) -> date | None:
+        q = edit.date()
+        if q == _BLANK_QDATE:
+            return None
+        return date(q.year(), q.month(), q.day())
+
+    def set_date_range(self, start: date | None, end: date | None):
+        """程式/測試設定日期區間；None ＝ 不限。"""
+        for edit, v in ((self.date_from, start), (self.date_to, end)):
+            edit.blockSignals(True)
+            edit.setDate(_BLANK_QDATE if v is None
+                         else QDate(v.year, v.month, v.day))
+            edit.blockSignals(False)
+        self.apply_filter()
+
+    def has_filters(self) -> bool:
+        return bool(self.search_edit.text().strip()
+                    or self.company_filter.currentIndex() > 0
+                    or self.ship_filter.currentIndex() > 0
+                    or self.report_filter.currentIndex() > 0
+                    or self._date_value(self.date_from)
+                    or self._date_value(self.date_to))
+
+    def clear_filters(self):
+        """清除搜尋與所有篩選條件(只重繪一次)。"""
+        widgets = (self.search_edit, self.company_filter, self.ship_filter,
+                   self.report_filter, self.date_from, self.date_to)
+        for w in widgets:
+            w.blockSignals(True)
+        self.search_edit.clear()
+        for cb in (self.company_filter, self.ship_filter, self.report_filter):
+            cb.setCurrentIndex(0)
+        self.date_from.setDate(_BLANK_QDATE)
+        self.date_to.setDate(_BLANK_QDATE)
+        for w in widgets:
+            w.blockSignals(False)
+        self.apply_filter()
+
+    def _update_count_label(self):
+        if not hasattr(self, "count_lbl"):
+            return
+        n = len(self._rows)
+        total = len(self.context.current_records or [])
+        self.count_lbl.setText(f"符合 {n} 筆" + (f"（共 {total} 筆）"
+                                                 if n != total else ""))
+
     def refresh_data(self):
         """以 `context.current_records` 重繪(不重讀資料庫)。
 
@@ -194,10 +317,24 @@ class RecordsPage(QWidget):
         ctx = self.context
         q = self.search_edit.text().strip().lower()
         comp = self.company_filter.currentText()
+        ship = self.ship_filter.currentText()
+        report = self.report_filter.currentText()
+        d_from = self._date_value(self.date_from)
+        d_to = self._date_value(self.date_to)
+        if d_from and d_to and d_from > d_to:
+            d_from, d_to = d_to, d_from
         out = []
         for r in ctx.current_records:
             if comp != "全部" and r.company != comp:
                 continue
+            if ship != "全部" and _ship_key(r.shipment_type) != ship:
+                continue
+            if report != "全部" and _report_key(r.report_type) != report:
+                continue
+            if d_from or d_to:
+                d = helpers.record_date(r)
+                if d is None or (d_from and d < d_from) or (d_to and d > d_to):
+                    continue
             if q:
                 hay = ("|".join([r.customer, r.company, r.document_number,
                                  r.shipment_type, r.report_type, r.display_date,
@@ -209,7 +346,19 @@ class RecordsPage(QWidget):
             out.append(r)
         return out
 
+    def _selected_record_id(self):
+        row = self.table.currentRow()
+        item = self.table.item(row, C_MONTH) if row >= 0 else None
+        idx = item.data(Qt.UserRole) if item else None
+        if isinstance(idx, int) and 0 <= idx < len(self._rows):
+            return self._rows[idx].record_id
+        return None
+
     def apply_filter(self):
+        # 重繪前記住選取列與捲動位置，重繪後盡量還原(編輯/刪除後同步用)
+        keep_id = self._selected_record_id()
+        vbar = self.table.verticalScrollBar()
+        keep_scroll = vbar.value()
         self._rows = self._filtered_records()
         rows = self._rows
         self.table.setSortingEnabled(False)
@@ -258,6 +407,24 @@ class RecordsPage(QWidget):
             self.table.item(i, C_MONTH).setData(Qt.UserRole, i)
         self.table.setSortingEnabled(True)
         autosize(self.table, min_widths=MIN_WIDTHS)
+        self._update_count_label()
+        self._restore_selection(keep_id, keep_scroll)
+
+    def _restore_selection(self, record_id, scroll: int):
+        if record_id is not None:
+            for i in range(self.table.rowCount()):
+                item = self.table.item(i, C_MONTH)
+                idx = item.data(Qt.UserRole) if item else None
+                if (isinstance(idx, int) and 0 <= idx < len(self._rows)
+                        and self._rows[idx].record_id == record_id):
+                    self.table.setCurrentCell(i, C_MONTH)
+                    break
+        self.table.verticalScrollBar().setValue(scroll)
+
+    def select_record_id(self, record_id) -> bool:
+        """選取指定紀錄所在列(測試/其他頁面用)。"""
+        self._restore_selection(record_id, self.table.verticalScrollBar().value())
+        return self._selected_record_id() == record_id
 
     def _selected_record(self):
         row = self.table.currentRow()
@@ -277,9 +444,11 @@ class RecordsPage(QWidget):
             return
         from src.ui.record_edit_dialog import RecordEditDialog
         dlg = RecordEditDialog(rec, self.context, parent=self)
-        if dlg.exec():
-            self.refresh_data()
-            self._refresh_other_pages()
+        dlg.exec()
+        # 不論存檔/取消都同步一次(衝突時對話框會先 reload)；
+        # apply_filter 會保留選取列與捲動位置。
+        self.refresh_data()
+        self._refresh_other_pages()
 
     def delete_selected(self):
         rec = self._selected_record()
@@ -335,7 +504,8 @@ class RecordsPage(QWidget):
         if not ctx.has_database():
             QMessageBox.information(self, "無資料", "尚未建立資料庫，沒有可匯出的資料。")
             return
-        dlg = ExportOptionsDialog(len(self._rows), len(ctx.current_records), self)
+        dlg = ExportOptionsDialog(len(self._rows), len(ctx.current_records), self,
+                                  prefer_filtered=self.has_filters())
         if not dlg.exec():
             return
         only_filtered, include_deleted = dlg.choice()
@@ -383,18 +553,21 @@ class RecordsPage(QWidget):
 class ExportOptionsDialog(QDialog):
     """匯出範圍選擇：目前篩選結果／全部(可含已刪除)。預設只匯出未刪除。"""
 
-    def __init__(self, filtered: int, total: int, parent=None):
+    def __init__(self, filtered: int, total: int, parent=None,
+                 prefer_filtered: bool = False):
         super().__init__(parent)
         self.setWindowTitle("匯出 Excel")
         lay = QVBoxLayout(self)
         lay.addWidget(QLabel("要匯出哪些紀錄？（會產生新的 Excel 檔）"))
         self.all_radio = QRadioButton(f"全部紀錄（{total} 筆）")
         self.filtered_radio = QRadioButton(f"目前畫面的篩選結果（{filtered} 筆）")
-        self.all_radio.setChecked(True)
         lay.addWidget(self.all_radio)
         lay.addWidget(self.filtered_radio)
         self.deleted_chk = QCheckBox("包含已刪除的紀錄（多一欄「刪除註記」）")
         lay.addWidget(self.deleted_chk)
+        # 有設定篩選時預設匯出篩選結果；沒有篩選時預設全部(兩者筆數相同)
+        (self.filtered_radio if prefer_filtered else self.all_radio).setChecked(True)
+        self.deleted_chk.setEnabled(not prefer_filtered)
         self.filtered_radio.toggled.connect(
             lambda on: self.deleted_chk.setEnabled(not on))
         buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)

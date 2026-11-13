@@ -187,6 +187,13 @@ class HomePage(QWidget):
         hh.setSectionsClickable(True)
         hh.setSortIndicatorShown(True)
         hh.sectionClicked.connect(self.on_sort_changed)
+        # 2026/11：雙擊列 / 選取列按 Enter ＝ 開啟該筆的編輯對話框
+        self.table.cellDoubleClicked.connect(
+            lambda row, _c: self.edit_row(row))
+        for key in ("Return", "Enter"):
+            sc = QShortcut(QKeySequence(key), self.table)
+            sc.setContext(Qt.WidgetShortcut)
+            sc.activated.connect(lambda: self.edit_row(self.table.currentRow()))
         self.table.setMinimumHeight(180)
         # 版面重構：上半部(標題/控制/統計卡)固定高度，剩餘空間全部給列表，
         # 表格約佔整個頁面高度 70%。
@@ -800,6 +807,50 @@ class HomePage(QWidget):
         self._range_rows = self._apply_sort(self._apply_search(raw))
         self._fill_table()
         self._refresh_count_label()
+
+    # ------------------------------------------------------------------ #
+    # 雙擊 / Enter 開啟編輯(2026/11)
+    # ------------------------------------------------------------------ #
+    def record_at_row(self, row: int):
+        """表格第 row 列對應的紀錄(考慮分頁)；超出範圍回 None。"""
+        rows = getattr(self, "_range_rows", [])
+        i = self._page * PAGE_SIZE + int(row)
+        if row < 0 or row >= self.table.rowCount() or i >= len(rows):
+            return None
+        return rows[i]
+
+    def edit_row(self, row: int) -> bool:
+        """開啟該列紀錄的 RecordEditDialog(與紀錄管理「修改/查看」相同)；
+        關閉後所有資料頁同步更新，並保留捲動位置與選取列。"""
+        rec = self.record_at_row(row)
+        if rec is None:
+            return False
+        from src.ui.record_edit_dialog import RecordEditDialog
+        scroll = self.table.verticalScrollBar().value()
+        dlg = RecordEditDialog(rec, self.context, parent=self)
+        dlg.exec()
+        # 不論存檔/刪除/取消都同步一次(衝突時對話框會先 reload)
+        win = self.window()
+        fn = (getattr(win, "refresh_data_pages", None)
+              or getattr(win, "refresh_all_pages", None))
+        if callable(fn) and win is not self:
+            fn()
+        else:
+            self.refresh_data()
+        self._restore_row(rec.record_id, row, scroll)
+        return True
+
+    def _restore_row(self, record_id, fallback_row: int, scroll: int):
+        target = fallback_row
+        start = self._page * PAGE_SIZE
+        for i in range(self.table.rowCount()):
+            r = self._range_rows[start + i] if start + i < len(self._range_rows) else None
+            if r is not None and record_id is not None and r.record_id == record_id:
+                target = i
+                break
+        if self.table.rowCount():
+            self.table.setCurrentCell(min(target, self.table.rowCount() - 1), 0)
+        self.table.verticalScrollBar().setValue(scroll)
 
     def _set_card_sub(self, key: str, text: str):
         """設定卡片附註文字(例如數量的完整數字)；空字串就隱藏，避免留白。"""

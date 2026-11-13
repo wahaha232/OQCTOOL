@@ -354,6 +354,12 @@ class EntryPage(QWidget):
         hdr.setSectionResizeMode(1, QHeaderView.Stretch)
         self.recent_table.cellDoubleClicked.connect(
             self._on_recent_double_clicked)
+        # 2026/11：選取列按 Enter 也可開啟編輯(與雙擊相同)
+        for key in ("Return", "Enter"):
+            sc = QShortcut(QKeySequence(key), self.recent_table)
+            sc.setContext(Qt.WidgetShortcut)
+            sc.activated.connect(lambda: self._on_recent_double_clicked(
+                self.recent_table.currentRow()))
         row_h = self.recent_table.verticalHeader().defaultSectionSize()
         head_h = hdr.sizeHint().height()
         self.recent_table.setFixedHeight(head_h + row_h * self.RECENT_MAX + 6)
@@ -598,9 +604,14 @@ class EntryPage(QWidget):
             self._sync_recent()
             return
         dlg = RecordEditDialog(rec, self.context, parent=self)
-        if dlg.exec():
-            self.refresh_data()
-            self._refresh_other_pages()
+        dlg.exec()
+        # 不論存檔/取消都同步一次(衝突時對話框會先 reload)，並保留選取列
+        self.refresh_data()
+        self._refresh_other_pages()
+        for i, r in enumerate(self._recent):
+            if r.record_id == rid:
+                self.recent_table.setCurrentCell(i, 0)
+                break
 
     def _prompt_rule(self, scope: str, keyword: str, match: str,
                      reason: str = "") -> bool:
