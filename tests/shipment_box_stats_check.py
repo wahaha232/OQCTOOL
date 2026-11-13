@@ -36,9 +36,13 @@ def check(label, cond, extra=""):
 
 
 def mk(ship, qty, box, cust):
-    """建立一筆「本月」的測試紀錄(同月份確保會被本月統計涵蓋)。"""
+    """建立一筆「本月」的測試紀錄。
+
+    2026/11 統計改善：統計頁「本月」期間為 1 日～今天，故日期改用今天
+    (原本固定 15 日，月初執行時會落在期間之後)。
+    """
     return OQCRecord(month=TODAY.month,
-                     date=datetime(TODAY.year, TODAY.month, 15),
+                     date=datetime(TODAY.year, TODAY.month, TODAY.day),
                      customer=cust, company="力禾",
                      document_number=f"SCO-{cust}-{box}",
                      shipment_type=ship, report_type="電子",
@@ -117,41 +121,32 @@ def main():
     stats.refresh_data()
     app.processEvents()
 
-    for key in ("exp_all", "dom_all", "exp_box", "dom_box", "both"):
+    # 2026/11 統計改善：全頁改依「統計期間」(預設本月)計算，
+    # 移除「出口件數(全部)／國內件數(全部)」與箱數卡的「全部」附註(不再混用時間基準)；
+    # 出口/國內件數改由 exp / dom 卡顯示(與期間一致)。
+    for key in ("exp", "dom", "exp_box", "dom_box", "both"):
         check(f"卡片 {key} 存在", key in stats.cards, f"→ {key}")
-    check("共 11 張卡片", len(stats.cards) == 11, f"→ {len(stats.cards)}")
-    check("出口件數卡 = 3", stats.cards["exp_all"].text() == "3",
-          f"→ {stats.cards['exp_all'].text()}")
-    check("國內件數卡 = 2", stats.cards["dom_all"].text() == "2",
-          f"→ {stats.cards['dom_all'].text()}")
+    check("不再有「全部」件數卡", "exp_all" not in stats.cards
+          and "dom_all" not in stats.cards)
+    check("共 10 張卡片", len(stats.cards) == 10, f"→ {len(stats.cards)}")
+    check("出口件數卡 = 3", stats.cards["exp"].text() == "3",
+          f"→ {stats.cards['exp'].text()}")
+    check("國內件數卡 = 2", stats.cards["dom"].text() == "2",
+          f"→ {stats.cards['dom'].text()}")
     check("出口箱數卡 = 10", stats.cards["exp_box"].text() == "10",
           f"→ {stats.cards['exp_box'].text()}")
     check("國內箱數卡 = 5", stats.cards["dom_box"].text() == "5",
           f"→ {stats.cards['dom_box'].text()}")
-    check("出口箱數卡 = 10(本月)", stats.cards["exp_box"].text() == "10",
-          f"→ {stats.cards['exp_box'].text()}")
-    check("國內箱數卡 = 5(本月)", stats.cards["dom_box"].text() == "5",
-          f"→ {stats.cards['dom_box'].text()}")
-    check("出口箱數卡附註露出「全部」",
-          "全部" in stats.card_frames["exp_box"]._sub.text(),
+    ptext = f"{TODAY.year}/{TODAY.month:02d}/01～{TODAY:%Y/%m/%d}"
+    cap = stats.card_frames["exp_box"]._cap.text()
+    check("出口箱數卡標題顯示期間", ptext in cap, f"→ {cap!r}")
+    check("箱數卡附註不再露出「全部」",
+          "全部" not in stats.card_frames["exp_box"]._sub.text()
+          and "全部" not in stats.card_frames["dom_box"]._sub.text(),
           f"→ {stats.card_frames['exp_box']._sub.text()!r}")
-    check("國內箱數卡附註露出「全部」",
-          "全部" in stats.card_frames["dom_box"]._sub.text(),
-          f"→ {stats.card_frames['dom_box']._sub.text()!r}")
-    check("出口箱數卡附註「全部 10」",
-          stats.card_frames["exp_box"]._sub.text() == "全部 10",
-          f"→ {stats.card_frames['exp_box']._sub.text()!r}")
-    check("國內箱數卡附註「全部 5」",
-          stats.card_frames["dom_box"]._sub.text() == "全部 5",
-          f"→ {stats.card_frames['dom_box']._sub.text()!r}")
-    check("出口箱數卡 tooltip 同時含本月與全部",
-          "本月" in stats.cards["exp_box"].toolTip()
-          and "全部" in stats.cards["exp_box"].toolTip(),
+    check("出口箱數卡 tooltip 含期間",
+          ptext in stats.cards["exp_box"].toolTip(),
           f"→ {stats.cards['exp_box'].toolTip()!r}")
-    check("國內箱數卡 tooltip 同時含本月與全部",
-          "本月" in stats.cards["dom_box"].toolTip()
-          and "全部" in stats.cards["dom_box"].toolTip(),
-          f"→ {stats.cards['dom_box'].toolTip()!r}")
     check("紙本＋電子卡仍保留且可運作(此批皆為電子 → 0)",
           stats.cards["both"].text() == "0",
           f"→ {stats.cards['both'].text()}")

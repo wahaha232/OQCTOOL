@@ -253,8 +253,8 @@ def main() -> int:
     st_src = module_source("src.ui.statistics_page")
     sv_src = module_source("src.services.statistics_service")
     box_ok = (all(t in st_src for t in
-                  ("本月出口箱數", "本月國內箱數", "出口件數(全部)",
-                   "國內件數(全部)", "exp_box", "dom_box"))
+                  ("出口箱數", "國內箱數", "stats_period",
+                   "exp_box", "dom_box"))   # 2026/11 統計改善：改依統計期間
               and all(t in sv_src for t in
                       ("box_count_by_shipment", "this_month_box_export",
                        "this_month_box_domestic")))

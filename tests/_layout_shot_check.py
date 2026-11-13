@@ -61,10 +61,11 @@ def main():
     stats = StatisticsPage(ctx)
     stats.show()
     app.processEvents()
-    # 11 = 今日/本月/本月出口/本月國內/本月數量/本月箱數(6)
-    #      + 出口件數/國內件數/本月出口箱數/本月國內箱數/紙本＋電子(第三列 5)
-    assert len(stats.cards) == 11, (len(stats.cards), list(stats.cards))
-    for key in ("exp_box", "dom_box", "exp_all", "dom_all", "both"):
+    # 2026/11 統計改善：全頁依「統計期間」計算，移除今日與「全部」件數卡。
+    # 10 = 件數/出口件數/國內件數/數量/箱數(5)
+    #      + 出口箱數/國內箱數/紙本＋電子/出口 AIR/出口 BOAT(5)
+    assert len(stats.cards) == 10, (len(stats.cards), list(stats.cards))
+    for key in ("exp_box", "dom_box", "exp", "dom", "both"):
         assert key in stats.cards, key
     print("統計卡片數:", len(stats.cards), list(stats.cards))
     home.hide(); entry.hide(); stats.hide()
