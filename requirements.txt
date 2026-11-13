@@ -1,9 +1,11 @@
+# 版本鎖定(v1.10.2)：固定為實際測試、打包過的版本，避免不同時間建置拿到不同版本。
+# 要升級時改這裡、重新跑全部測試與打包，確認沒問題再 commit。
 # 執行時期
 # 只用 QtCore/QtGui/QtWidgets → Essentials 即可(不含 Addons，打包較小)
-PySide6-Essentials>=6.6
-openpyxl>=3.1
+PySide6-Essentials==6.11.2
+openpyxl==3.1.5
 # (v1.8.0 起不再需要 Pillow：程式只讀取舊 Excel、匯出新檔，不再存回含圖片的 Excel；
 #  打包 spec 也已排除 PIL。)
 
 # 打包時期 (Phase 10)
-pyinstaller>=6.0
+pyinstaller==6.22.2

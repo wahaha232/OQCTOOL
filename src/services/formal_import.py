@@ -213,19 +213,21 @@ def run_formal_import(xlsx_path: str, sheet_name: str | None, db_path: str, *,
     # 6. 啟用或保留
     if verified:
         try:
-            _ensure_replaceable(db_path)
-            os.replace(staging, db_path)
-            count = len(sq.SqliteRecordRepository(db_path).list_records())
+            # 先在暫存檔上確認筆數，再取代(v1.10.2)：先前取代後才檢查，
+            # 不符時新檔已在目標位置、暫存檔已不在，無法保留供檢查。
+            count = len(sq.SqliteRecordRepository(staging).list_records())
             if count != out.verify_result.db_active:
                 raise StorageError(
-                    f"取代後重新讀取筆數不符（{count}／{out.verify_result.db_active}）")
+                    f"匯入結果重新讀取筆數不符（{count}／{out.verify_result.db_active}）")
+            _ensure_replaceable(db_path)
+            os.replace(staging, db_path)
             out.ok = True
             out.message = "核對一致，匯入完成。"
         except Exception as exc:
             log.error("取代正式資料庫失敗：%s", exc)
             if os.path.exists(staging):
                 out.failed_db_path = _keep_failed(staging, db_dir, db_stem, stamp)
-            out.message = f"核對一致，但無法放到目標位置：{exc}"
+            out.message = f"核對一致，但未能啟用匯入結果：{exc}"
     else:
         out.failed_db_path = _keep_failed(staging, db_dir, db_stem, stamp)
         out.message = "核對不一致，匯入結果未啟用；請查看核對報告。"

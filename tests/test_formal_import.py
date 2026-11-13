@@ -167,6 +167,34 @@ def test_mismatch_on_rebuild_keeps_old_db(env, monkeypatch):
     assert not out.ok and _read(db) == before
 
 
+def test_recount_mismatch_checked_before_replace(env, monkeypatch):
+    """v1.10.2：最後的筆數檢查在取代前做；不符時舊資料庫不動、匯入結果保留供檢查。"""
+    xlsx, db = env
+    repo = sq.SqliteRecordRepository.create(db)
+    repo.add_record(OQCRecord(customer="客戶Z", document_number="SCO-999", quantity=1))
+    before = _read(db)
+    orig = sq.SqliteRecordRepository.list_records
+    orig_verify = imp.verify_import
+    state = {"verified": False}
+
+    def verify(*a, **k):                              # 核對照常通過
+        v = orig_verify(*a, **k)
+        state["verified"] = True
+        return v
+
+    def short(self, *a, **k):                         # 核對之後的重新讀取少一筆
+        rows = orig(self, *a, **k)
+        return rows[:-1] if state["verified"] and ".importing_" in self.db_path else rows
+    monkeypatch.setattr(imp, "verify_import", verify)
+    monkeypatch.setattr(sq.SqliteRecordRepository, "list_records", short)
+    out = fi.run_formal_import(xlsx, "NEW", db, rebuild=True)
+    assert not out.ok
+    assert _read(db) == before                        # 正式資料庫未被取代
+    assert out.failed_db_path and os.path.exists(out.failed_db_path)
+    assert "筆數不符" in out.message
+    assert not _leftovers(db)
+
+
 def test_unreadable_target_refused_even_with_rebuild(env):
     xlsx, db = env
     os.makedirs(os.path.dirname(db))

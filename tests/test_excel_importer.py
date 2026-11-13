@@ -147,6 +147,21 @@ def test_failure_rolls_back_and_removes_db(paths, monkeypatch):
     assert not os.path.exists(db)
 
 
+def test_schema_failure_leaves_no_half_db(paths, monkeypatch):
+    """v1.10.2：建立資料表失敗時不留半成品 .db(否則下次匯入會被拒絕)。"""
+    xlsx, db = paths
+
+    def broken_schema(conn):
+        raise sqlite3.OperationalError("disk I/O error")
+    monkeypatch.setattr(sq, "ensure_schema", broken_schema)
+    with pytest.raises(imp.ExcelImportError):
+        imp.import_excel(xlsx, "NEW", db)
+    assert not os.path.exists(db)
+    monkeypatch.undo()
+    imp.import_excel(xlsx, "NEW", db)                 # 修好後可直接重新匯入
+    assert os.path.exists(db)
+
+
 def test_verify_detects_difference(paths):
     xlsx, db = paths
     imp.import_excel(xlsx, "NEW", db)

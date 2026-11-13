@@ -185,9 +185,11 @@ def import_excel(xlsx_path: str, sheet_name: str | None, db_path: str,
     result = ImportResult(db_path=db_path, sheet_name=actual_sheet)
     now = sq.datetime_to_text(datetime.now())
 
-    sq.create_database(db_path)
     conn = None
     try:
+        # 建立資料表也放在 try 內(v1.10.2)：失敗時一併清掉半成品 .db，
+        # 否則下次匯入會因「資料庫檔已存在」被拒絕。
+        sq.create_database(db_path)
         conn = sq.connect(db_path)
         conn.execute("BEGIN IMMEDIATE")
         for row in rows:

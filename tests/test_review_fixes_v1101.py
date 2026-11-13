@@ -1,4 +1,4 @@
-"""v1.10.1 程式碼審查修正的測試：設定檔深層複製、客戶清單去重、單一實例鎖。"""
+"""程式碼審查修正的測試(v1.10.1～v1.10.2)：設定深層複製、客戶去重、單一實例鎖、匯出防公式注入。"""
 import os
 import subprocess
 import sys
@@ -79,3 +79,34 @@ def test_lock_path_is_case_insensitive_on_windows(tmp_path):
     if os.name == "nt":
         assert a == b
     assert os.path.dirname(a).endswith(single_instance.LOCK_DIR_NAME)
+
+
+# ---------------------------------------------------------------- v1.10.2 公式注入
+def test_export_stores_leading_equals_as_text(tmp_path):
+    from datetime import datetime
+    import openpyxl
+    from src.models.oqc_record import OQCRecord
+    from src.services import excel_exporter as ex
+    rec = OQCRecord(date=datetime(2026, 11, 1), month=11, customer="=1+1",
+                    company="力禾", document_number="=HYPERLINK(\"x\")",
+                    shipment_type="國內", report_type="電子", quantity=5, box_count=1,
+                    merged_box="@A")
+    path = str(tmp_path / "out.xlsx")
+    assert ex.export_records(path, [ex.ExportRow(rec)]) == 1
+    wb = openpyxl.load_workbook(path)
+    cells = [c for row in wb.active.iter_rows() for c in row]
+    assert not [c.coordinate for c in cells if c.data_type == "f"]
+    values = {c.value for c in cells}
+    assert "=1+1" in values and "=HYPERLINK(\"x\")" in values   # 內容不變，只是存成文字
+    wb.close()
+
+
+def test_neutralize_counts_only_formula_cells():
+    import openpyxl
+    from src.utils import helpers
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws["A1"], ws["A2"], ws["A3"] = "=SUM(1,2)", "+1", 3
+    assert helpers.neutralize_excel_formulas(wb) == 1
+    assert ws["A1"].data_type == "s" and ws["A1"].value == "=SUM(1,2)"
+    assert ws["A3"].value == 3

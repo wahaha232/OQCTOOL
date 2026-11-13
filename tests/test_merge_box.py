@@ -149,4 +149,18 @@ def test_box_display():
     assert helpers.box_display(1, "A") == "1 [併:A]"
     assert helpers.box_display(0, "A") == "[併:A]"
 
-
+def test_merged_box_conflict_excludes_self_by_record_id():
+    """v1.10.2：從程式新增的紀錄沒有 excel_row，編輯時改客戶不應與「自己」衝突。"""
+    import copy
+    own = _rec("S1", customer="A", merged="M1")
+    own.record_id = 7
+    other = _rec("S2", customer="A", merged="M1")
+    other.record_id = 8
+    edited = copy.copy(own)
+    edited.customer = "B"
+    # 只有自己用這個代號 → 不衝突
+    assert helpers.merged_box_conflict([own], edited) == ""
+    # 另一筆(不同 record_id)用同代號且客戶不同 → 仍要提醒
+    assert helpers.merged_box_conflict([own, other], edited) != ""
+    # 新增中的紀錄(record_id 為 None)不會排除任何既有紀錄
+    assert helpers.merged_box_conflict([own], _rec("S3", customer="B", merged="M1")) != ""

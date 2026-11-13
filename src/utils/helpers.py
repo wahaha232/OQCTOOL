@@ -72,6 +72,23 @@ def to_int_number(value, default: int = 0) -> int:
         return default
 
 
+def neutralize_excel_formulas(workbook) -> int:
+    """匯出前把「看起來像公式」的文字一律存成純文字(v1.10.2，防公式注入)。
+
+    openpyxl 會把以「=」開頭的字串當成公式寫入(其他開頭如 + - @ 會照文字存)；
+    客戶名稱等欄位可自由輸入，若內容以「=」開頭，Excel 開啟時會被執行。
+    本程式的匯出不寫任何公式，所以所有公式型儲存格都改回文字。回傳改了幾格。
+    """
+    changed = 0
+    for ws in workbook.worksheets:
+        for row in ws.iter_rows():
+            for cell in row:
+                if cell.data_type == "f":
+                    cell.data_type = "s"
+                    changed += 1
+    return changed
+
+
 def format_qty(value, blank_zero: bool = False) -> str:
     """把數量轉成 OQC 業界慣用的 K / KK 縮寫顯示；僅供「畫面呈現」。
 
@@ -247,7 +264,8 @@ def merged_box_conflict(records, record) -> str:
 
     規則：同一「併箱代號」若已用於**不同客戶名稱**（或不同出貨別）的列，
     會造成箱數統計誤差。回傳提示文字；無衝突或未填代號回 ""。
-    - 編輯既有列時以 excel_row 排除「修改前的自己」，避免假衝突。
+    - 編輯既有列時排除「修改前的自己」，避免假衝突：優先比對 record_id
+      (資料庫紀錄；從程式新增的紀錄沒有 excel_row)，再以 excel_row 相容舊資料。
     - 代號以 merged_code_key、客戶名稱以 customer_group_key 比對
       (2026/11：只差全形/半形、空白、大小寫視為同一個，不再誤報)。
     """
@@ -255,11 +273,14 @@ def merged_box_conflict(records, record) -> str:
     cust = str(getattr(record, "customer", "") or "").strip()
     ship = str(getattr(record, "shipment_type", "") or "").strip()
     target_row = getattr(record, "excel_row", None)
+    target_id = getattr(record, "record_id", None)
     if not code or not cust:
         return ""
     for r in records or []:
         if r is record:
             continue
+        if target_id is not None and getattr(r, "record_id", None) == target_id:
+            continue                          # 編輯資料庫紀錄 → 排除修改前的自己
         if target_row is not None and getattr(r, "excel_row", None) == target_row:
             continue                          # 編輯既有列 → 排除修改前的自己
         if merged_code_key(getattr(r, "merged_box", "")) != merged_code_key(code):

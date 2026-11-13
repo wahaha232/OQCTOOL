@@ -280,6 +280,7 @@ def write_workbook(path: str, snap: StatsSnapshot,
     folder = os.path.dirname(os.path.abspath(path))
     tmp = os.path.join(folder, f"~{os.path.basename(path)}.exporting")
     try:
+        helpers.neutralize_excel_formulas(wb)      # 防公式注入
         wb.save(tmp)
         os.replace(tmp, path)
     finally:
