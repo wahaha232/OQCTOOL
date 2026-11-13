@@ -27,7 +27,8 @@ def main():
     home.resize(1100, 700)
     home.show()
     app.processEvents()
-    assert len(home.data_labels) == 6, list(home.data_labels)
+    # v1.9.1 首頁精簡為今日作業：拿掉「區間公司數」，剩 5 張卡片
+    assert len(home.data_labels) == 5, list(home.data_labels)
     for key, lbl in home.data_labels.items():
         assert lbl.width() > 0 and lbl.height() > 0, (key, lbl.size())
     print("首頁卡片數:", len(home.data_labels),

@@ -9,14 +9,14 @@ from __future__ import annotations
 
 from datetime import date
 
-from PySide6.QtCore import QEvent, QRect, Qt, QTimer
-from PySide6.QtGui import (QAction, QColor, QIcon, QPainter,
-                           QPixmap)
+from PySide6.QtCore import QEvent, Qt, QTimer
+from PySide6.QtGui import QAction, QIcon
 from PySide6.QtWidgets import (QApplication, QFrame, QLabel, QHBoxLayout,
                                QMainWindow, QMenu, QPushButton,
                                QStackedWidget, QSystemTrayIcon, QVBoxLayout,
                                QWidget)
 
+from src.ui import icons
 from src.ui.app_context import AppContext
 from src.ui.theme import apply_theme
 from src.ui.app_state import PAGES
@@ -75,7 +75,14 @@ class MainWindow(QMainWindow):
         sb.setContentsMargins(10, 16, 10, 16)
         sb.setSpacing(2)
 
-        brand = QLabel("OQC\n登打小幫手")
+        # 品牌列：程式圖示(Fluent 清單勾選圖示＋主色底) + 名稱
+        logo = QLabel()
+        logo.setObjectName("BrandLogo")
+        logo.setAlignment(Qt.AlignCenter)
+        logo.setPixmap(icons.app_icon().pixmap(40, 40))
+        sb.addWidget(logo)
+        sb.addSpacing(4)
+        brand = QLabel("OQC 登打小幫手")
         brand.setObjectName("Brand")
         brand.setAlignment(Qt.AlignCenter)
         brand.setWordWrap(False)
@@ -92,8 +99,9 @@ class MainWindow(QMainWindow):
 
         self._nav_buttons = []
         for i, (name, icon) in enumerate(PAGES):
-            btn = QPushButton(f"{icon}  {name}")
+            btn = QPushButton(f"  {name}")
             btn.setObjectName("Nav")
+            icons.set_icon(btn, icon, role="nav", size=icons.NAV_ICON_SIZE)
             btn.setCheckable(True)
             btn.setCursor(Qt.PointingHandCursor)
             btn.setToolTip(f"切換到「{name}」")
@@ -111,6 +119,8 @@ class MainWindow(QMainWindow):
             b.setObjectName("ThemeBtn")
             b.setCursor(Qt.PointingHandCursor)
             b.setToolTip(tip)
+        icons.set_icon(light_btn, "light", role="nav")
+        icons.set_icon(dark_btn, "dark", role="nav")
         light_btn.clicked.connect(lambda: self.set_dark("light"))
         dark_btn.clicked.connect(lambda: self.set_dark("dark"))
         spacer.addWidget(light_btn); spacer.addWidget(dark_btn)
@@ -218,23 +228,11 @@ class MainWindow(QMainWindow):
 
     @staticmethod
     def _build_tray_icon() -> QIcon:
-        """不依賴外部素材：以程式繪製一個圓角藍底「OQC」小圖示。"""
-        size, radius = 64, 14
-        pm = QPixmap(size, size)
-        pm.fill(Qt.transparent)
-        painter = QPainter(pm)
-        painter.setRenderHint(QPainter.Antialiasing)
-        painter.setPen(Qt.NoPen)
-        painter.setBrush(QColor("#1E88E5"))
-        painter.drawRoundedRect(0, 0, size, size, radius, radius)
-        painter.setPen(QColor("white"))
-        font = painter.font()
-        font.setPixelSize(34)
-        font.setBold(True)
-        painter.setFont(font)
-        painter.drawText(QRect(0, 0, size, size), Qt.AlignCenter, "OQC")
-        painter.end()
-        return QIcon(pm)
+        """視窗與系統匣圖示：和 exe 檔案圖示(assets/app.ico)同一個畫法。
+
+        主色圓角方塊＋白色 Fluent「清單勾選」圖示(MIT，見 THIRD_PARTY_NOTICES.md)。
+        """
+        return icons.app_icon()
 
     def _on_tray_activated(self, reason):
         if reason in (QSystemTrayIcon.Trigger, QSystemTrayIcon.DoubleClick):

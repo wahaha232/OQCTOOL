@@ -35,6 +35,7 @@ from PySide6.QtWidgets import (QButtonGroup, QComboBox, QFileDialog, QFrame,
                                QPushButton, QTableWidget, QTableWidgetItem,
                                QTabWidget, QVBoxLayout, QWidget)
 
+from src.ui import icons
 from src.services import statistics_exporter
 from src.services.statistics_exporter import build_snapshot
 from src.services.statistics_service import (DEFAULT_PERIOD, PERIOD_CUSTOM,
@@ -273,6 +274,7 @@ class StatisticsPage(QWidget):
         self.end_edit.setDate(QDate(today.year, today.month, today.day))
         row.addWidget(self.end_edit)
         self.btn_custom = QPushButton("套用")
+        icons.set_icon(self.btn_custom, "apply")
         self.btn_custom.setObjectName("Quick")
         self.btn_custom.setCheckable(True)
         self._period_group.addButton(self.btn_custom)
@@ -280,6 +282,7 @@ class StatisticsPage(QWidget):
         row.addWidget(self.btn_custom)
         row.addStretch(1)
         self.btn_export = QPushButton("匯出統計")
+        icons.set_icon(self.btn_export, "export")
         self.btn_export.setToolTip(
             "把目前所選期間的統計(總覽、客戶、公司別、月趨勢、報告類型、運送方式)"
             "匯出成新的 Excel 檔；不會修改任何紀錄或既有檔案。")

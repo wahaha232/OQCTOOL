@@ -48,6 +48,9 @@ def run() -> int:
     app.setApplicationName(APP_NAME)
     app.setApplicationVersion(__version__)   # 版本號(單一來源：src/version.py)
     app.setApplicationDisplayName(APP_NAME)
+    # 所有視窗與對話框共用的程式圖示(Fluent 清單勾選圖示，MIT)。
+    from src.ui.icons import app_icon
+    app.setWindowIcon(app_icon())
 
     settings = SettingsManager()
     context = AppContext(settings)

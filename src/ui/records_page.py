@@ -28,6 +28,7 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QDateEdit, QDialog,
                                QRadioButton, QTableWidget, QTableWidgetItem,
                                QVBoxLayout, QWidget)
 
+from src.ui import icons
 from src.services import excel_exporter
 from src.services.record_repository import (RecordConflictError,
                                             StorageLockedError)
@@ -176,6 +177,7 @@ class RecordsPage(QWidget):
         self.report_filter.currentIndexChanged.connect(self.apply_filter)
         f2.addWidget(self.report_filter)
         self.clear_btn = QPushButton("清除篩選")
+        icons.set_icon(self.clear_btn, "filter_clear")
         self.clear_btn.setToolTip("清除搜尋文字與所有篩選條件，回到全部紀錄。")
         self.clear_btn.clicked.connect(self.clear_filters)
         f2.addWidget(self.clear_btn)
@@ -203,17 +205,22 @@ class RecordsPage(QWidget):
         btn = QHBoxLayout()
         btn.addStretch(1)
         refresh = QPushButton("重新讀取(F5)")
+        icons.set_icon(refresh, "refresh")
         refresh.clicked.connect(self.reload_data)
         btn.addWidget(refresh)
         # 修正(2026/10)：按鈕標示 F5，先前卻沒有實際綁定；補上快捷鍵。
         QShortcut(QKeySequence("F5"), self).activated.connect(self.reload_data)
         self.edit_btn = QPushButton("修改/查看")
+        icons.set_icon(self.edit_btn, "edit")
         self.edit_btn.clicked.connect(self.edit_selected)
         btn.addWidget(self.edit_btn)
         self.delete_btn = QPushButton("刪除")
+        self.delete_btn.setObjectName("Danger")
+        icons.set_icon(self.delete_btn, "delete", role="danger")
         self.delete_btn.clicked.connect(self.delete_selected)
         btn.addWidget(self.delete_btn)
         export_btn = QPushButton("匯出 Excel")
+        icons.set_icon(export_btn, "export")
         export_btn.setToolTip(
             "匯出目前畫面的篩選結果(搜尋、公司、日期、出口/國內、報告類型)；\n"
             "有設定篩選時預設就是篩選結果，也可在下一步改選「全部紀錄」。\n"

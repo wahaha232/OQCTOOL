@@ -16,6 +16,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QButtonGroup,
                                QRadioButton, QTableWidget, QTableWidgetItem,
                                QToolButton, QVBoxLayout, QWidget)
 
+from src.ui import icons
 from src.models.oqc_record import OQCRecord
 from src.services import company_detector as cd
 from src.services import keyword_service as kws
@@ -182,6 +183,7 @@ class EntryPage(QWidget):
         cust_row = QHBoxLayout()
         cust_row.addWidget(self.customer_combo, 1)
         self.add_reminder_btn = QPushButton("加入提醒")
+        icons.set_icon(self.add_reminder_btn, "reminder")
         self.add_reminder_btn.setToolTip(
             "把目前輸入的客戶名稱加入關鍵字警告清單"
             "（範圍＝客戶名稱、完全符合（不分大小寫））。")
@@ -305,9 +307,11 @@ class EntryPage(QWidget):
         root.addStretch(1)
         btn_row = QHBoxLayout()
         self.save_btn = QPushButton("儲存紀錄")
+        icons.set_icon(self.save_btn, "save", role="on_accent")
         self.save_btn.setObjectName("Primary")
         self.save_btn.clicked.connect(self.save_record)
         self.clear_btn = QPushButton("清空")
+        icons.set_icon(self.clear_btn, "clear")
         self.clear_btn.clicked.connect(self.clear_form)
         # 連續登打：存檔後保留客戶與出貨別(記在設定，預設不勾)
         self.keep_fields_chk = QCheckBox("存檔後保留客戶與出貨別")

@@ -2,24 +2,31 @@
 Theme (Light / Dark)
 ====================
 提供現代化外觀之樣式表切換(提示詞 §39)。深藍/白專業配色，支援 Light/Dark。
+
+2026/11 介面重新設計(v1.10.0)：
+  - 保留深藍主色(使用者已習慣)，統一圓角、間距與字級，參考 Windows 11 Fluent 外觀。
+  - 圖示改用 Fluent UI System Icons(MIT，見 THIRD_PARTY_NOTICES.md)，
+    由 src/ui/icons.py 依主題上色；切換主題時 apply_theme 會重新上色。
+  - 淺色／深色共用同一份樣式範本(_build)，只換色票，避免兩邊改一邊忘一邊。
 """
 from __future__ import annotations
 
 LIGHT_ACCENT = "#1F6FB2"      # 深藍
-LIGHT_BG = "#F4F6F9"
+LIGHT_BG = "#F3F5F8"
 LIGHT_CARD = "#FFFFFF"
 LIGHT_TEXT = "#1C2733"
 DARK_ACCENT = "#3A8FD4"
-DARK_BG = "#1E222A"
-DARK_CARD = "#2A2F3A"
+DARK_BG = "#1C2027"
+DARK_CARD = "#262B34"
 DARK_TEXT = "#E6EAF0"
 
 COMMON_QSS = """
-QWidget { font-family: "Segoe UI", "Microsoft JhengHei", sans-serif; }
+QWidget { font-family: "Segoe UI", "Microsoft JhengHei UI", "Microsoft JhengHei", sans-serif;
+  font-size: 13px; }
 QMessageBox, QDialog { }
-QPushButton { padding: 6px 14px; border-radius: 4px; border: 1px solid transparent; font-weight: 600; }
+QPushButton { padding: 6px 14px; border-radius: 6px; font-weight: 600; min-height: 18px; }
 QPushButton:disabled { color: #9AA4B0; }
-QLabel#SectionTitle { font-size: 20px; font-weight: 700; }
+QLabel#SectionTitle { font-size: 21px; font-weight: 700; padding-bottom: 2px; }
 QLabel#FieldLabel { font-weight: 600; }
 /* --- 統計卡片(見 P0-2 視覺層級) --- */
 QLabel#CardValue   { font-size: 28px; font-weight: 700; }   /* 一般卡片數值 */
@@ -29,22 +36,24 @@ QLabel#CardSub     { font-size: 11px; }                     /* 卡片附註(完�
 QFrame#Card QLabel#CardValue   { font-size: 18px; }
 QFrame#Card QLabel#CardValueHi { font-size: 20px; }
 /* --- 首頁日期快捷鈕：併入控制列，需比一般按鈕更窄 --- */
-QPushButton#Quick { padding: 4px 10px; font-weight: 500; }
+QPushButton#Quick { padding: 4px 10px; font-weight: 500; border-radius: 13px; }
 /* --- 輔助說明文字(不再用 inline color: gray，才跟得上深色模式) --- */
 QLabel#Hint { font-size: 12px; }
 /* --- 表格相關 --- */
 QLabel#TableHint { padding: 2px 4px; }
-QLabel#CountBadge { padding: 2px 8px; border-radius: 9px; font-weight: 600; }
+QLabel#CountBadge { padding: 2px 9px; border-radius: 10px; font-weight: 600; }
 /* --- P2-1 Sidebar：品牌列與導覽按鈕的統一間距/active state --- */
-QLabel#Brand { font-size: 17px; font-weight: 700; margin-bottom: 10px; }
+QLabel#Brand { font-size: 16px; font-weight: 700; }
+QLabel#BrandLogo { background: transparent; }
 /* 側欄版號標籤(2026/10)：比品牌列小、低調但看得清楚 */
 QLabel#BrandVersion { font-size: 11px; }
-QPushButton#Nav { border-radius: 6px; margin: 1px 2px; }
-QPushButton#ThemeBtn { padding: 5px 10px; }
-QLineEdit, QComboBox, QDateEdit, QSpinBox { padding: 6px 8px; border-radius: 4px; }
+QPushButton#Nav { border-radius: 6px; margin: 1px 0px; font-weight: 600; }
+QPushButton#ThemeBtn { padding: 5px 8px; border-radius: 6px; }
+QLineEdit, QComboBox, QDateEdit, QSpinBox { padding: 5px 8px; border-radius: 6px; min-height: 20px; }
 QToolButton#SpinButton { padding: 0px; }
-QLineEdit#NumberEdit { padding: 6px 8px; border-top-right-radius: 0; border-bottom-right-radius: 0;
+QLineEdit#NumberEdit { padding: 5px 8px; border-top-right-radius: 0; border-bottom-right-radius: 0;
   border-right: none; }
+QTabBar::tab { padding: 7px 16px; margin-right: 2px; border: none; font-weight: 600; }
 QScrollBar:vertical { width: 12px; margin: 0px; }
 QScrollBar:horizontal { height: 12px; margin: 0px; }
 QScrollBar::handle { border-radius: 5px; min-height: 24px; min-width: 24px; }
@@ -55,17 +64,46 @@ QScrollBar::add-page, QScrollBar::sub-page { background: transparent; }
 # 深/淺色共用的「Surface / Border / Text / Secondary / Accent」色票(P0-4b)
 LIGHT_PALETTE = {
     "bg": LIGHT_BG, "card": LIGHT_CARD, "text": LIGHT_TEXT,
-    "secondary": "#5A6B7D", "border": "#D6DEE7",
+    "secondary": "#5A6B7D", "border": "#DCE3EB",
     "accent": LIGHT_ACCENT,
     "hover": "#EAF1F7", "selected": "#D8E7F5", "disabled": "#9AA4B0",
     "row_alt": "#FAFBFD",
+    # 2026/11 重新設計新增
+    "accent_hover": "#1B619E", "accent_pressed": "#17557F",
+    "accent_disabled_bg": "#A8BDD0", "accent_disabled_fg": "#EEF3F8",
+    "button": "#FFFFFF", "button_hover": "#F1F5F9", "button_pressed": "#E3E9F0",
+    "button_border": "#CBD5E0",
+    "input": "#FFFFFF", "input_border": "#C8D0DA", "input_disabled": "#EFF2F5",
+    "header": "#EEF3F8", "header_text": "#33475B", "header_hover": "#E2EBF4",
+    "grid": "#E8EDF2",
+    "sidebar": "#16324A", "sidebar_text": "#DCE6F0", "sidebar_muted": "#9FB3C6",
+    "nav_hover": "rgba(255,255,255,0.10)", "nav_checked": "rgba(255,255,255,0.16)",
+    "nav_bar": "#7CC0F5",
+    "indicator_border": "#47586B", "indicator_bg": "#FFFFFF",
+    "scroll": "#C3CDD8", "scroll_hover": "#A9B6C4",
+    "danger": "#B42318", "danger_hover_bg": "#FEF3F2", "danger_border": "#F3B8B2",
+    "status": "#EEF3F8",
 }
 DARK_PALETTE = {
     "bg": DARK_BG, "card": DARK_CARD, "text": DARK_TEXT,
-    "secondary": "#9AA7B6", "border": "#3A434E",
+    "secondary": "#9AA7B6", "border": "#363E49",
     "accent": DARK_ACCENT,
-    "hover": "#333B47", "selected": "#2C3F55", "disabled": "#6B7684",
-    "row_alt": "#262B34",
+    "hover": "#313945", "selected": "#2C3F55", "disabled": "#6B7684",
+    "row_alt": "#232830",
+    "accent_hover": "#4C9CDD", "accent_pressed": "#2F79B8",
+    "accent_disabled_bg": "#3A4654", "accent_disabled_fg": "#7C8794",
+    "button": "#323945", "button_hover": "#3B4351", "button_pressed": "#2B313B",
+    "button_border": "#46505E",
+    "input": "#20252D", "input_border": "#45515F", "input_disabled": "#232830",
+    "header": "#2B313B", "header_text": "#C7D1DC", "header_hover": "#353D49",
+    "grid": "#343C47",
+    "sidebar": "#12161C", "sidebar_text": "#C7D1DC", "sidebar_muted": "#7F8C9B",
+    "nav_hover": "rgba(255,255,255,0.07)", "nav_checked": "rgba(58,143,212,0.22)",
+    "nav_bar": DARK_ACCENT,
+    "indicator_border": "#9AA7B6", "indicator_bg": "#2B313B",
+    "scroll": "#4A5563", "scroll_hover": "#5C6877",
+    "danger": "#F97066", "danger_hover_bg": "#3A2526", "danger_border": "#7A3A36",
+    "status": "#22272F",
 }
 
 
@@ -80,142 +118,137 @@ def apply_theme(app, dark: bool):
     else:
         palette_qss = _build_light()
     app.setStyleSheet(COMMON_QSS + palette_qss)
-
+    # 圖示依主題重新上色(Fluent 圖示本身沒有顏色)。
+    try:
+        from src.ui import icons
+        icons.set_dark(dark)
+        icons.refresh_icons()
+    except Exception:                       # pragma: no cover - 圖示失敗不影響主題
+        pass
 
 
 def _build_light() -> str:
-    return f"""
-QWidget {{ background: {LIGHT_BG}; color: {LIGHT_TEXT}; }}
-QFrame#Card {{ background: {LIGHT_CARD}; border-radius: 8px; }}
-QFrame#Sidebar {{ background: #16324a; }}
-QPushButton {{
-  background: #E6EAF0; color: {LIGHT_TEXT}; border: 1px solid #CBD5E0;
-}}
-QPushButton#Primary {{ background: {LIGHT_ACCENT}; color: white; }}
-QPushButton#Primary:hover {{ background: #1B619E; }}
-QPushButton#Primary:pressed {{ background: #17557F; }}
-QPushButton#Primary:disabled {{ background: #A8BDD0; color: #EEF3F8; }}
-QPushButton#Nav {{ background: transparent; color: white; border: none; text-align: left; padding: 10px 14px; }}
-QPushButton#Nav:hover {{ background: rgba(255,255,255,0.10); }}
-QPushButton#Nav:checked {{ background: rgba(255,255,255,0.18); border-left: 3px solid #FFFFFF; }}
-QPushButton#Nav:checked:hover {{ background: rgba(255,255,255,0.22); }}
-QPushButton#ThemeBtn {{ background: {LIGHT_ACCENT}; color: white; }}
-QLineEdit, QComboBox, QDateEdit, QSpinBox {{
-  background: white; border: 1px solid #C8D0DA; color:{LIGHT_TEXT};
-}}
-QToolButton#SpinButton {{
-  background: #E6EAF0; border: 1px solid #C8D0DA; color: {LIGHT_TEXT};
-  border-radius: 0;
-}}
-QToolButton#SpinButton:hover {{ background: #D3DAE3; }}
-QToolButton#SpinButton:pressed {{ background: #BFC8D3; }}
-QLineEdit:focus, QComboBox:focus, QDateEdit:focus {{ border: 1px solid {LIGHT_ACCENT}; }}
-QHeaderView::section {{ background:#EAF1F7; color:#33475B; border:none; padding:6px; border-bottom:1px solid #D6E0EA; }}
-QHeaderView::section:hover {{ background:#DEEAF3; }}
-QTableWidget {{ background: white; gridline-color:#E5EAF0; }}
-/* P0-6/7：hover 與 selected 狀態(清楚但不誇張，不用動畫) */
-QTableWidget::item:hover {{ background: {LIGHT_PALETTE['hover']}; }}
-QTableWidget::item:selected {{ background: {LIGHT_PALETTE['selected']}; color: {LIGHT_TEXT}; }}
-QTableWidget::item:selected:hover {{ background: {LIGHT_PALETTE['selected']}; }}
-/* 表頭不可拖動/固定：QHeaderView 已設 fixed，樣式上加強分隔線 */
-QTableWidget QTableCornerButton::section {{ background:#EAF1F7; border:none; }}
-/* P0-9 狀態列的輔助文字 */
-QLabel#Hint {{ color: #5A6B7D; }}
-QLabel#CardSub {{ color: #5A6B7D; }}
-QLabel#TableHint {{ color: #5A6B7D; }}
-QLabel#CountBadge {{ background:#EAF1F7; color:#33475B; }}
-QComboBox:disabled, QDateEdit:disabled {{ background:#EFF2F5; color:#9AA4B0; }}
-QSplitter::handle {{ background:#DDE3EA; }}
-QTabWidget::pane {{ border:1px solid #D6DEE7; }}
-QRadioButton, QCheckBox {{ spacing: 7px; color: {LIGHT_TEXT}; }}
-QRadioButton::indicator, QCheckBox::indicator {{
-  width: 16px; height: 16px; background: #FFFFFF;
-  border: 2px solid #47586B;   /* 加深淺色模式框線，讓方塊明顯可見 */
-  border-radius: 3px;
-}}
-QCheckBox::indicator {{ border-radius: 3px; }}
-QRadioButton::indicator {{ border-radius: 8px; }}
-QRadioButton::indicator:hover, QCheckBox::indicator:hover {{
-  border: 2px solid {LIGHT_ACCENT};
-}}
-QCheckBox::indicator:checked {{
-  background: {LIGHT_ACCENT}; border: 2px solid {LIGHT_ACCENT};
-}}
-QRadioButton::indicator:checked {{
-  background: {LIGHT_ACCENT}; border: 2px solid {LIGHT_ACCENT};
-}}
-QStatusBar {{ background:#EAF1F7; color:#33475B; }}
-/* P2-4：捲軸配色(淺色) */
-QScrollBar::handle {{ background: #C3CDD8; }}
-QScrollBar::handle:hover {{ background: #A9B6C4; }}
-QScrollBar {{ background: transparent; border: none; }}
-QSplitter::handle:hover {{ background: {LIGHT_ACCENT}; }}
-"""
+    return _build(LIGHT_PALETTE)
 
 
 def _build_dark() -> str:
-    return f"""
-QWidget {{ background: {DARK_BG}; color: {DARK_TEXT}; }}
-QFrame#Card {{ background: {DARK_CARD}; border-radius: 8px; }}
-QFrame#Sidebar {{ background: #11161d; }}
+    return _build(DARK_PALETTE)
+
+
+def _arrow_qss(p: dict) -> str:
+    """下拉選單箭頭：改了 ::drop-down 樣式後 Qt 不再畫原生箭頭，改用 Fluent 圖示。"""
+    try:
+        from src.ui.icons import arrow_image_path
+        path = arrow_image_path(p["secondary"])
+    except Exception:                       # pragma: no cover - 沒有 QApplication 等情況
+        path = ""
+    if not path:
+        return ""
+    return (f"QComboBox::down-arrow, QDateEdit::down-arrow {{ image: url({path}); "
+            f"width: 12px; height: 12px; }}\n")
+
+
+def _build(p: dict) -> str:
+    """依色票產生主題樣式(淺色／深色共用同一份範本)。"""
+    return _arrow_qss(p) + f"""
+QWidget {{ background: {p['bg']}; color: {p['text']}; }}
+QFrame#Card {{ background: {p['card']}; border: 1px solid {p['border']}; border-radius: 10px; }}
+QFrame#Card QLabel, QFrame#Card QCheckBox, QFrame#Card QRadioButton {{ background: transparent; }}
+QFrame#Sidebar {{ background: {p['sidebar']}; }}
+QFrame#Sidebar QLabel {{ background: transparent; color: {p['sidebar_text']}; }}
+QFrame#Sidebar QLabel#BrandVersion {{ color: {p['sidebar_muted']}; }}
 QPushButton {{
-  background: #39424F; color: {DARK_TEXT}; border: 1px solid #4A5563;
+  background: {p['button']}; color: {p['text']}; border: 1px solid {p['button_border']};
 }}
-QPushButton#Primary {{ background: {DARK_ACCENT}; color: white; }}
-QPushButton#Primary:hover {{ background: #4C9CDD; }}
-QPushButton#Primary:pressed {{ background: #2F79B8; }}
-QPushButton#Primary:disabled {{ background: #3A4654; color: #7C8794; }}
-QPushButton#Nav {{ background: transparent; color: {DARK_TEXT}; border: none; text-align:left; padding:10px 14px; }}
-QPushButton#Nav:hover {{ background: rgba(255,255,255,0.08); }}
-QPushButton#Nav:checked {{ background: rgba(255,255,255,0.14); border-left: 3px solid {DARK_ACCENT}; }}
-QPushButton#Nav:checked:hover {{ background: rgba(255,255,255,0.18); }}
-QPushButton#ThemeBtn {{ background: {DARK_ACCENT}; color: white; }}
+QPushButton:hover {{ background: {p['button_hover']}; }}
+QPushButton:pressed {{ background: {p['button_pressed']}; }}
+QPushButton:focus {{ border: 1px solid {p['accent']}; }}
+QPushButton#Primary {{ background: {p['accent']}; color: white; border: 1px solid {p['accent']}; }}
+QPushButton#Primary:hover {{ background: {p['accent_hover']}; border-color: {p['accent_hover']}; }}
+QPushButton#Primary:pressed {{ background: {p['accent_pressed']}; }}
+QPushButton#Primary:disabled {{ background: {p['accent_disabled_bg']}; color: {p['accent_disabled_fg']};
+  border-color: {p['accent_disabled_bg']}; }}
+QPushButton#Danger {{ color: {p['danger']}; border: 1px solid {p['danger_border']}; }}
+QPushButton#Danger:hover {{ background: {p['danger_hover_bg']}; }}
+QPushButton#Nav {{ background: transparent; color: {p['sidebar_text']}; border: none;
+  border-left: 3px solid transparent; text-align: left; padding: 9px 12px; }}
+QPushButton#Nav:hover {{ background: {p['nav_hover']}; }}
+QPushButton#Nav:checked {{ background: {p['nav_checked']}; color: white; border-left: 3px solid {p['nav_bar']}; }}
+QPushButton#Nav:checked:hover {{ background: {p['nav_checked']}; }}
+QPushButton#ThemeBtn {{ background: transparent; color: {p['sidebar_text']};
+  border: 1px solid rgba(255,255,255,0.25); }}
+QPushButton#ThemeBtn:hover {{ background: {p['nav_hover']}; }}
+QPushButton#ThemeBtn:disabled {{ background: {p['nav_checked']}; color: white;
+  border: 1px solid {p['nav_bar']}; }}
 QLineEdit, QComboBox, QDateEdit, QSpinBox {{
-  background: {DARK_CARD}; border: 1px solid #45515F; color:{DARK_TEXT};
+  background: {p['input']}; border: 1px solid {p['input_border']}; color: {p['text']};
 }}
+QLineEdit:hover, QComboBox:hover, QDateEdit:hover {{ border: 1px solid {p['secondary']}; }}
+QLineEdit:focus, QComboBox:focus, QDateEdit:focus {{ border: 1px solid {p['accent']};
+  border-bottom: 2px solid {p['accent']}; }}
+QLineEdit:read-only {{ background: {p['input_disabled']}; }}
+QComboBox::drop-down, QDateEdit::drop-down {{ subcontrol-origin: padding;
+  subcontrol-position: top right; width: 22px; border: none; background: transparent; }}
+QComboBox QAbstractItemView {{ background: {p['card']}; border: 1px solid {p['border']};
+  selection-background-color: {p['selected']}; selection-color: {p['text']}; }}
 QToolButton#SpinButton {{
-  background: #39424F; border: 1px solid #45515F; color: {DARK_TEXT};
+  background: {p['button']}; border: 1px solid {p['input_border']}; color: {p['text']};
   border-radius: 0;
 }}
-QToolButton#SpinButton:hover {{ background: #46515F; }}
-QToolButton#SpinButton:pressed {{ background: #2E3540; }}
-QLineEdit:focus, QComboBox:focus, QDateEdit:focus {{ border: 1px solid {DARK_ACCENT}; }}
-QHeaderView::section {{ background:#2E3540; color:#C7D1DC; border:none; padding:6px; }}
-QHeaderView::section:hover {{ background:#37404D; }}
-QTableWidget {{ background: {DARK_CARD}; gridline-color:#38414C; }}
-/* P0-6/7：hover 與 selected(深色模式需明確可辨) */
-QTableWidget::item:hover {{ background: {DARK_PALETTE['hover']}; }}
-QTableWidget::item:selected {{ background: {DARK_PALETTE['selected']}; color: {DARK_TEXT}; }}
-QTableWidget::item:selected:hover {{ background: {DARK_PALETTE['selected']}; }}
-QTableWidget QTableCornerButton::section {{ background:#2E3540; border:none; }}
-/* 輔助文字：深色模式需提高對比 */
-QLabel#Hint {{ color: #9AA7B6; }}
-QLabel#CardSub {{ color: #9AA7B6; }}
-QLabel#TableHint {{ color: #9AA7B6; }}
-QLabel#CountBadge {{ background:#37404D; color:#C7D1DC; }}
-QComboBox:disabled, QDateEdit:disabled {{ background:#252A33; color:#6B7684; }}
-QTabWidget::pane {{ border:1px solid #3A434E; }}
-QStatusBar {{ background:#272D36; color:#C7D1DC; }}
-/* P2-4：捲軸配色(深色) */
-QScrollBar::handle {{ background: #4A5563; }}
-QScrollBar::handle:hover {{ background: #5C6877; }}
-QScrollBar {{ background: transparent; border: none; }}
-QSplitter::handle:hover {{ background: {DARK_ACCENT}; }}
-QRadioButton, QCheckBox {{ spacing: 7px; color: {DARK_TEXT}; }}
+QToolButton#SpinButton:hover {{ background: {p['button_hover']}; }}
+QToolButton#SpinButton:pressed {{ background: {p['button_pressed']}; }}
+QHeaderView::section {{ background: {p['header']}; color: {p['header_text']}; border: none;
+  padding: 7px 6px; font-weight: 600; border-bottom: 1px solid {p['border']}; }}
+QHeaderView::section:hover {{ background: {p['header_hover']}; }}
+QTableWidget {{ background: {p['card']}; gridline-color: {p['grid']};
+  border: 1px solid {p['border']}; border-radius: 8px; }}
+/* P0-6/7：hover 與 selected 狀態(清楚但不誇張，不用動畫) */
+QTableWidget::item:hover {{ background: {p['hover']}; }}
+QTableWidget::item:selected {{ background: {p['selected']}; color: {p['text']}; }}
+QTableWidget::item:selected:hover {{ background: {p['selected']}; }}
+QTableWidget QTableCornerButton::section {{ background: {p['header']}; border: none; }}
+/* P0-9 狀態列的輔助文字 */
+QLabel#Hint {{ color: {p['secondary']}; }}
+QLabel#CardSub {{ color: {p['secondary']}; }}
+QLabel#TableHint {{ color: {p['secondary']}; }}
+QLabel#CountBadge {{ background: {p['header']}; color: {p['header_text']}; }}
+QComboBox:disabled, QDateEdit:disabled, QLineEdit:disabled {{
+  background: {p['input_disabled']}; color: {p['disabled']}; }}
+QSplitter::handle {{ background: {p['border']}; }}
+QSplitter::handle:hover {{ background: {p['accent']}; }}
+QTabWidget::pane {{ border: 1px solid {p['border']}; border-radius: 8px; top: -1px;
+  background: {p['card']}; }}
+QTabBar::tab {{ background: transparent; color: {p['secondary']};
+  border-bottom: 2px solid transparent; }}
+QTabBar::tab:hover {{ color: {p['text']}; }}
+QTabBar::tab:selected {{ color: {p['accent']}; border-bottom: 2px solid {p['accent']}; }}
+QGroupBox {{ border: 1px solid {p['border']}; border-radius: 8px; margin-top: 12px;
+  padding-top: 8px; font-weight: 600; }}
+QGroupBox::title {{ subcontrol-origin: margin; left: 10px; padding: 0 4px; }}
+QRadioButton, QCheckBox {{ spacing: 7px; color: {p['text']}; margin-right: 10px; }}
 QRadioButton::indicator, QCheckBox::indicator {{
-  width: 16px; height: 16px; background: #343B46;
-  border: 2px solid #9AA7B6;
-  border-radius: 3px;
+  width: 16px; height: 16px; background: {p['indicator_bg']};
+  border: 2px solid {p['indicator_border']};   /* 框線加深，讓方塊明顯可見 */
+  border-radius: 4px;
 }}
-QCheckBox::indicator {{ border-radius: 3px; }}
+QCheckBox::indicator {{ border-radius: 4px; }}
 QRadioButton::indicator {{ border-radius: 8px; }}
 QRadioButton::indicator:hover, QCheckBox::indicator:hover {{
-  border: 2px solid {DARK_ACCENT};
+  border: 2px solid {p['accent']};
 }}
 QCheckBox::indicator:checked {{
-  background: {DARK_ACCENT}; border: 2px solid {DARK_ACCENT};
+  background: {p['accent']}; border: 2px solid {p['accent']};
 }}
 QRadioButton::indicator:checked {{
-  background: {DARK_ACCENT}; border: 2px solid {DARK_ACCENT};
+  background: {p['accent']}; border: 2px solid {p['accent']};
 }}
+QStatusBar {{ background: {p['status']}; color: {p['header_text']};
+  border-top: 1px solid {p['border']}; }}
+QStatusBar QLabel, QStatusBar QWidget {{ background: transparent; }}
+QToolTip {{ background: {p['card']}; color: {p['text']}; border: 1px solid {p['border']};
+  padding: 4px 6px; }}
+/* P2-4：捲軸配色 */
+QScrollBar::handle {{ background: {p['scroll']}; }}
+QScrollBar::handle:hover {{ background: {p['scroll_hover']}; }}
+QScrollBar {{ background: transparent; border: none; }}
 """

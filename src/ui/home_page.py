@@ -33,6 +33,7 @@ from PySide6.QtWidgets import (QDateEdit, QFrame, QGridLayout,
                                QMessageBox, QPushButton, QTableWidget,
                                QVBoxLayout, QWidget)
 
+from src.ui import icons
 from src.services.record_repository import StorageLockedError
 from src.ui.app_context import AppContext
 from src.ui.widgets import autosize, fill_row, setup_table
@@ -212,9 +213,12 @@ class HomePage(QWidget):
         pg.setContentsMargins(0, 0, 0, 0)
         pg.setSpacing(6)
         pg.addStretch(1)
-        self.page_prev = QPushButton("‹ 上一頁")
+        self.page_prev = QPushButton("上一頁")
+        icons.set_icon(self.page_prev, "prev")
         self.page_prev.clicked.connect(lambda: self.goto_page(self._page - 1))
-        self.page_next = QPushButton("下一頁 ›")
+        self.page_next = QPushButton("下一頁")
+        icons.set_icon(self.page_next, "next")
+        self.page_next.setLayoutDirection(Qt.RightToLeft)   # 箭頭放在文字右邊
         self.page_next.clicked.connect(lambda: self.goto_page(self._page + 1))
         self.page_lbl = QLabel("")
         self.page_lbl.setObjectName("Hint")
@@ -254,7 +258,8 @@ class HomePage(QWidget):
         self.date_edit.dateChanged.connect(self._on_date_changed)
         row.addWidget(self.date_edit)
 
-        self.btn_refresh = QPushButton("↻ 刷新(&F5)")
+        self.btn_refresh = QPushButton("刷新(&F5)")
+        icons.set_icon(self.btn_refresh, "refresh", role="on_accent")
         self.btn_refresh.setObjectName("Primary")
         self.btn_refresh.setToolTip(
             "重新讀取資料並切到今天（快捷鍵 F5 或 R）。")
@@ -350,7 +355,8 @@ class HomePage(QWidget):
                 subs[key] = sub_lbl
                 grid.addWidget(card, r, c, 1, 1)
             grid.setColumnStretch(r, 0)
-        self.btn_full_stats = QPushButton("查看完整統計 ›")
+        self.btn_full_stats = QPushButton("查看完整統計")
+        icons.set_icon(self.btn_full_stats, "stats")
         self.btn_full_stats.setToolTip("切到［統計分析］，帶入與首頁相同的期間。")
         self.btn_full_stats.clicked.connect(self.open_full_statistics)
         grid.addWidget(self.btn_full_stats, 1, 2, 1, 1)

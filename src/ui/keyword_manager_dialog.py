@@ -17,6 +17,7 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox,
                                QLineEdit, QMessageBox, QPushButton, QTableWidget,
                                QTableWidgetItem, QVBoxLayout)
 
+from src.ui import icons
 from src.services import keyword_service as kws
 
 
@@ -196,12 +197,16 @@ class KeywordManagerDialog(QDialog):
 
         btns = QHBoxLayout()
         self.add_btn = QPushButton("新增")
+        icons.set_icon(self.add_btn, "add")
         self.add_btn.clicked.connect(self._add)
         btns.addWidget(self.add_btn)
         self.edit_btn = QPushButton("編輯")
+        icons.set_icon(self.edit_btn, "edit")
         self.edit_btn.clicked.connect(self._edit)
         btns.addWidget(self.edit_btn)
         self.del_btn = QPushButton("刪除")
+        self.del_btn.setObjectName("Danger")
+        icons.set_icon(self.del_btn, "delete", role="danger")
         self.del_btn.clicked.connect(self._delete)
         btns.addWidget(self.del_btn)
         btns.addStretch(1)

@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (QCheckBox, QDialog, QFileDialog, QFormLayout,
                                QPlainTextEdit, QProgressBar, QPushButton,
                                QVBoxLayout, QWidget)
 
+from src.ui import icons
 from src.services import formal_import as fi
 
 
@@ -69,6 +70,7 @@ class ImportDialog(QDialog):
         form = QFormLayout()
         self.excel_edit = QLineEdit(excel_path)
         btn_x = QPushButton("選擇…")
+        icons.set_icon(btn_x, "folder")
         btn_x.clicked.connect(self._pick_excel)
         form.addRow("來源 Excel：", self._row(self.excel_edit, btn_x))
         self.sheet_edit = QLineEdit(sheet_name)
@@ -76,6 +78,7 @@ class ImportDialog(QDialog):
         form.addRow("工作表：", self.sheet_edit)
         self.db_edit = QLineEdit(db_path)
         btn_d = QPushButton("選擇…")
+        icons.set_icon(btn_d, "folder")
         btn_d.clicked.connect(self._pick_db)
         form.addRow("目標資料庫：", self._row(self.db_edit, btn_d))
         self.rebuild_chk = QCheckBox(
@@ -97,11 +100,15 @@ class ImportDialog(QDialog):
 
         btns = QHBoxLayout()
         self.start_btn = QPushButton("開始匯入")
+        self.start_btn.setObjectName("Primary")
+        icons.set_icon(self.start_btn, "import", role="on_accent")
         self.start_btn.clicked.connect(self.start_import)
         self.report_btn = QPushButton("開啟核對報告")
+        icons.set_icon(self.report_btn, "report")
         self.report_btn.setEnabled(False)
         self.report_btn.clicked.connect(self._open_report)
         self.close_btn = QPushButton("關閉")
+        icons.set_icon(self.close_btn, "close")
         self.close_btn.clicked.connect(self.reject)
         btns.addWidget(self.start_btn)
         btns.addWidget(self.report_btn)

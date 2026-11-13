@@ -23,14 +23,15 @@ EXCLUDE_MODULES = [
     "numpy", "lxml", "tkinter",
     "PIL",                                   # 不再存回 Excel，不需要 Pillow
     "PySide6.QtNetwork", "PySide6.QtQml", "PySide6.QtQuick",
-    "PySide6.QtPdf", "PySide6.QtSvg", "PySide6.QtOpenGL",
+    "PySide6.QtPdf", "PySide6.QtOpenGL",
+    # PySide6.QtSvg 自 v1.10.0 起保留：Fluent 圖示以 QSvgRenderer 繪製(不需 qsvg 外掛)
 ]
 
 # 以 PySide6\ 之後的相對路徑(小寫)前綴比對；命中即不打包。
 EXCLUDE_QT_PREFIXES = (
     "opengl32sw.dll",
     "qt6quick", "qt6qml", "qt6pdf", "qt6network", "qt6opengl",
-    "qt6svg", "qt6virtualkeyboard",
+    "qt6virtualkeyboard",                  # qt6svg 保留(v1.10.0 Fluent 圖示需要)
     "plugins\\platforminputcontexts\\",    # 虛擬鍵盤 → 拉進 Quick/Qml
     "plugins\\tls\\",                      # TLS → 拉進 Network
     "plugins\\networkinformation\\",
@@ -81,6 +82,7 @@ exe = EXE(
     a.datas,
     [],
     name="OQC紀錄表登打小幫手",
+    icon=os.path.join(ROOT, "assets", "app.ico"),   # Fluent 圖示(MIT)，tools/make_app_icon.py 產生
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,

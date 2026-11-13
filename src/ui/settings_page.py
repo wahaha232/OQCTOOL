@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QFileDialog, QFormLayout,
                                QHBoxLayout, QLabel, QLineEdit, QMessageBox,
                                QPushButton, QVBoxLayout, QWidget)
 
+from src.ui import icons
 from src.services import keyword_service as kw
 from src.services.backup_service import DEFAULT_KEEP_BACKUPS
 from src.services.sqlite_repository import (SqliteRecordRepository,
@@ -63,12 +64,14 @@ class SettingsPage(QWidget):
         self.db_edit.setReadOnly(True)
         db_row.addWidget(self.db_edit, 1)
         self.change_db_btn = QPushButton("變更位置…")
+        icons.set_icon(self.change_db_btn, "folder")
         self.change_db_btn.setToolTip(
             "改用其他位置的資料庫檔（不會搬移目前的資料）。\n"
             "請放在本機磁碟，不要放網路磁碟或雲端同步資料夾。")
         self.change_db_btn.clicked.connect(lambda: self.change_db_location())
         db_row.addWidget(self.change_db_btn)
         self.open_db_folder_btn = QPushButton("開啟資料夾")
+        icons.set_icon(self.open_db_folder_btn, "folder")
         self.open_db_folder_btn.clicked.connect(self.open_db_folder)
         db_row.addWidget(self.open_db_folder_btn)
         form.addRow("資料庫位置", db_row)
@@ -81,12 +84,14 @@ class SettingsPage(QWidget):
         # 匯入 / 建立
         imp_row = QHBoxLayout()
         self.import_btn = QPushButton("從 Excel 匯入…")
+        icons.set_icon(self.import_btn, "import")
         self.import_btn.setToolTip(
             "把舊的 OQC 紀錄表 Excel 匯入到資料庫：先自動備份 Excel，\n"
             "匯入後逐筆核對，一致才啟用。來源 Excel 不會被修改。")
         self.import_btn.clicked.connect(self.open_import_dialog)
         imp_row.addWidget(self.import_btn)
         self.create_db_btn = QPushButton("建立空白資料庫")
+        icons.set_icon(self.create_db_btn, "database")
         self.create_db_btn.setToolTip("不匯入舊資料，直接從空白開始登打。")
         self.create_db_btn.clicked.connect(lambda: self.create_empty_database())
         imp_row.addWidget(self.create_db_btn)
@@ -96,9 +101,11 @@ class SettingsPage(QWidget):
         # 備份
         bk_row = QHBoxLayout()
         self.backup_now_btn = QPushButton("立即備份資料庫")
+        icons.set_icon(self.backup_now_btn, "backup")
         self.backup_now_btn.clicked.connect(lambda: self.backup_now())
         bk_row.addWidget(self.backup_now_btn)
         self.open_backup_btn = QPushButton("開啟備份資料夾")
+        icons.set_icon(self.open_backup_btn, "folder")
         self.open_backup_btn.clicked.connect(self.open_backup_folder)
         bk_row.addWidget(self.open_backup_btn)
         bk_row.addStretch(1)
@@ -138,6 +145,7 @@ class SettingsPage(QWidget):
         self.keyword_chk.toggled.connect(self._keyword_toggled)
         kw_row.addWidget(self.keyword_chk)
         self.keyword_manage_btn = QPushButton("管理關鍵字…")
+        icons.set_icon(self.keyword_manage_btn, "keyword")
         self.keyword_manage_btn.setToolTip("新增／編輯／刪除／啟停關鍵字規則。")
         self.keyword_manage_btn.clicked.connect(self.open_keyword_manager)
         kw_row.addWidget(self.keyword_manage_btn)
