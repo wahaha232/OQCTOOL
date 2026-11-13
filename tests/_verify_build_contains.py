@@ -261,6 +261,16 @@ def main() -> int:
     print(f"    統計(件數/箱數分離)          -> {'OK' if box_ok else 'MISSING'}")
     oct_ok &= box_ok
 
+    # 2026/11 統計改善第 3 天：匯出統計 Excel
+    sx_src = module_source("src.services.statistics_exporter")
+    sx_ok = (all(t in sx_src for t in
+                 ("build_snapshot", "write_workbook", "default_filename",
+                  "運送方式", "合併的寫法"))
+             and all(t in st_src for t in
+                     ("匯出統計", "export_statistics", "build_snapshot")))
+    print(f"    統計匯出 Excel               -> {'OK' if sx_ok else 'MISSING'}")
+    oct_ok &= sx_ok
+
     ok &= oct_ok
     print("EXE 含 2026/10 修正" if oct_ok else "EXE 缺少 2026/10 修正（過期版本，請重新打包）")
 

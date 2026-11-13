@@ -1,24 +1,33 @@
 """
 StatisticsService
 =================
-統計分析(提示詞 §31-§34)，皆由「已讀取的紀錄」即時計算(只讀，不寫回)。
+統計分析頁的計算核心；由「已讀取的紀錄」即時計算(只讀，不寫回任何紀錄)。
+統計分析頁畫面與「匯出統計 Excel」都經由 statistics_exporter.build_snapshot
+呼叫本服務，兩者數字來自同一次計算。
 
-計算內容：
-  - 今日紀錄 / 本月紀錄 / 本月出口 / 本月國內
-  - 公司別統計 / 客戶統計 / 出口與國內 / 報告類型統計
-統計定義：
-  - 「件數」＝紀錄筆數；「箱數」＝箱數欄加總，併箱去重沿用 helpers。
+數字定義(全頁一致)：
+  - 件數：紀錄筆數(1 筆＝1 件)。出口／國內件數依「出口/國內」欄；未填者只算進件數。
+  - 箱數：箱數欄加總；填了併箱代號的列，同(客戶名稱, 併箱代號, 日期)只算 1 箱
+    (沿用 helpers.effective_box_count，不另寫一套)。
+  - 數量：數量欄加總(完整整數；畫面以 K/KK 顯示)。
   - 已刪除的紀錄由資料庫讀取時即排除，本服務不會看到。
-  - 「今日/本月」以 record.date 為準。
+  - 客戶分組：名稱歸併後的顯示名稱(見下)；公司分組：公司欄原值。
+  - 報告類型：紙本／電子／紙本＋電子(半形「+」併入)／未填(空白或其他文字)，
+    四項加總＝期間件數。
+  - 運送方式：只看出口紀錄；AIR／BOAT 件數與箱數，其餘算「未填」。
+  - 資料完整度：期間內未填出口/國內、數量(0)、箱數(0 且無併箱代號)、
+    出口未填運送方式的筆數。
 
-統計期間(2026/11 統計改善第 1 天)：
-  - ``set_period(start, end)`` 設定期間後，self.records 只保留日期落在
-    [start, end](含頭含尾)的紀錄；所有「非 this_month_*」的統計方法
-    (公司、客戶、出貨別、報告類型、數量、箱數、運送方式、完整度)都依同一期間
-    計算。``set_period(None, None)`` ＝全部期間(含無日期的紀錄)。
-  - 既有 this_month_* / today_records 方法維持原語意(以 today 所在月份/當日
-    計算)，供相容舊呼叫端。
-  - 期間解析(本月／上月／本季／今年／全部／自訂)見 ``resolve_period``。
+期間規則(``resolve_period``，含頭含尾，以紀錄的「日期」欄為準)：
+  - 本月＝本月 1 日～今天；上月＝上個月整月；本季＝季初～今天；
+    今年＝1/1～今天；自訂＝起訖日(顛倒自動對調)；全部＝不篩選(含無日期紀錄)。
+  - ``set_period(start, end)`` 後 self.records 只保留期間內的紀錄(無日期者不列入)，
+    所有非 this_month_* 的方法都依此期間計算。
+  - 上一期(``previous_period``)：本月→上月同期、上月→再上一個月整月、
+    本季→上季同期、今年→去年同期、自訂→等長緊接在前；全部期間不比較。
+  - 月趨勢(``trend_months``)：期間涵蓋 ≥2 個月→期間內每月一列；
+    少於 2 個月→最近 12 個月整月；全部→資料最早～最晚月份(年份異常不延伸)。
+  - this_month_* 方法以「今天所在月份」計算，僅供舊呼叫端與測試相容。
 
 客戶名稱歸併(只影響統計分組，不修改資料)：
   - 分組鍵＝NFKC 正規化(全形轉半形)＋去頭尾空白＋連續空白合併＋casefold。
@@ -249,13 +258,8 @@ class StatisticsService:
         return len(self.records)
 
     # ------------------------------------------------------------------ #
-    # 卡片(相容舊呼叫端：today / 本月)
+    # 相容舊呼叫端：以「今天所在月份」計算(不受期間影響)
     # ------------------------------------------------------------------ #
-    def today_records(self) -> int:
-        td = self.today
-        return sum(1 for r in self.all_records
-                   if r.date is not None and r.date.date() == td)
-
     def month_key(self, r: OQCRecord):
         return (r.date.year, r.date.month) if r.date is not None else None
 
@@ -313,11 +317,6 @@ class StatisticsService:
     # ------------------------------------------------------------------ #
     # 詳細統計(期間)
     # ------------------------------------------------------------------ #
-    def company_stats(self) -> list[tuple[str, int]]:
-        """公司別統計，例 [(公司A,85),(公司B,42)…]，依筆數降冪。"""
-        c = Counter(r.company for r in self.records if r.company)
-        return _sorted_desc(c)
-
     def customer_stats(self, top: int = 15) -> list[tuple[str, int]]:
         """客戶件數(已依名稱歸併)，取前 top 名。"""
         c = Counter(name for name in map(self.customer_display, self.records)
@@ -411,14 +410,6 @@ class StatisticsService:
     def total_box_count(self, month_year=None) -> int:
         """箱數合計(併箱去重，期間)；給 (year, month) 時只算該月。"""
         return helpers.effective_box_count(self._month_filtered(month_year))
-
-    def this_month_quantity(self) -> int:
-        t = self.today
-        return self.total_quantity((t.year, t.month))
-
-    def this_month_box_count(self) -> int:
-        t = self.today
-        return self.total_box_count((t.year, t.month))
 
     def quantity_by_shipment(self) -> dict[str, int]:
         """依「出口／國內」加總數量(期間)。"""

@@ -12,6 +12,8 @@
   3. 用正式匯入流程(run_formal_import)匯入 → 核對一致 → 設定頁啟用資料庫。
   4. 快速登打新增 1 筆。
   5. 紀錄管理匯出 Excel → 用 openpyxl 讀回確認筆數與型別。
+  6～8. 統計分析頁切換期間、匯出統計 Excel、空期間匯出(v1.9.0)。
+  6～8. 統計分析頁切換期間、匯出統計 Excel、空期間匯出(v1.9.0)。
 結果寫到 <測試資料夾>\\self_test_result.json；全部通過回傳 0，否則 1。
 """
 from __future__ import annotations
@@ -121,6 +123,31 @@ def run(folder: str) -> int:
         check("5_匯出", n == 4 and ws.max_row == 5
               and isinstance(row2[1], datetime) and row2[7] == 1200
               and ws.cell(row=1, column=13).value == "刪除註記", f"{n} 筆")
+
+        # 6～8. 統計分析頁：切換期間＋匯出統計(v1.9.0)
+        stats = win.stats
+        win.switch_page(win.pages.index(stats))
+        seen = {}
+        for key in ("本月", "上月", "本季", "今年", "全部"):
+            stats.set_period(key, save=False)
+            seen[key] = int(stats.cards["month"].text())
+        check("6_統計切換期間", seen["全部"] == len(ctx.current_records)
+              and all(v <= seen["全部"] for v in seen.values()), seen)
+        sx_path = stats.export_to(os.path.join(folder, "stats_all.xlsx"),
+                                  quiet=True)
+        wb = openpyxl.load_workbook(sx_path) if sx_path else None
+        ov = wb["總覽"] if wb else None
+        head = next((r for r in range(1, ov.max_row + 1)
+                     if ov.cell(r, 1).value == "項目"), 0) if ov else 0
+        total = ov.cell(head + 1, 2).value if head else None
+        check("7_匯出統計", bool(wb) and len(wb.sheetnames) == 6
+              and total == seen["全部"] and isinstance(total, int),
+              f"{wb.sheetnames if wb else None} 件數={total}")
+        stats.set_period("自訂", datetime(2001, 1, 1).date(),
+                         datetime(2001, 1, 31).date(), save=False)
+        empty = stats.export_to(os.path.join(folder, "stats_empty.xlsx"),
+                                quiet=True)
+        check("8_空期間匯出", bool(empty) and os.path.exists(empty), empty)
         win.hide()
         app.processEvents()
         result["ok"] = all(s["ok"] for s in steps.values())

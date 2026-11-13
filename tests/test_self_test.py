@@ -14,7 +14,7 @@ def test_self_test_passes(tmp_path):
                           cwd=ROOT, env=env, capture_output=True, timeout=180)
     result = json.loads((tmp_path / "self_test_result.json").read_text("utf-8"))
     assert proc.returncode == 0, result
-    assert result["ok"] and len(result["steps"]) == 5
+    assert result["ok"] and len(result["steps"]) == 8   # v1.9.0 加入統計 6～8 步
 
 
 def test_self_test_requires_folder():

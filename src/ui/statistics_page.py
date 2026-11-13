@@ -1,34 +1,42 @@
 """
-統計分析(提示詞 §31-34)
-Dashboard：公司別/客戶/出口國內/報告類型；由目前資料庫讀取之紀錄計算(只讀)。
+統計分析頁
+==========
+依「統計期間」顯示 OQC 紀錄的件數、箱數、數量與各項明細；只讀，不寫回任何紀錄。
 
-2026/11 統計改善第 1 天：
-  - 頂端「統計期間」：快捷「本月／上月／本季／今年／全部」＋自訂起訖日期，
-    預設「本月」；選擇記在設定 stats_period，下次開啟沿用。
-  - 全頁卡片與表格都依同一期間計算(不再「本月」與「全部」混在同一頁)，
-    每張卡片／表格標題都顯示期間。
-  - 資料完整度：期間內未填箱數／數量／出口國內／運送方式的筆數顯示在卡片附註。
-  - 客戶名稱歸併(全形/空白/大小寫不同的寫法合併統計)，並提示合併了哪些寫法。
+版面：
+  - 頂端「統計期間」：快捷「本月／上月／本季／今年／全部」＋自訂起訖日期＋
+    「匯出統計」按鈕；選擇記在設定 stats_period(只在使用者切換時存檔)。
+  - 摘要卡：件數、出口件數、國內件數、數量合計、箱數合計；件數／箱數／數量附
+    「與上一期相比」增減數與百分比(上一期為 0 顯示「—」；全部期間不比較)。
+  - 分頁：總覽(出口/國內箱數、出口 AIR/BOAT/未填運送方式、報告類型四項)／
+    客戶(前 12 名／全部，可排序)／公司(可排序)／月趨勢。
+  - 卡片附註顯示資料完整度(另有 N 筆未填…)；客戶表下方提示已合併的名稱寫法；
+    頁底提示日期年份異常的紀錄。
 
-2026/11 統計改善第 2 天：
-  - 摘要卡(件數／箱數／數量)加「與上一期相比」增減數與百分比(上一期為 0 顯示「—」)。
-  - 明細改為分頁：總覽(出貨別箱數、運送方式、報告類型)／客戶／公司／月趨勢。
-  - 客戶表與公司表欄位：名稱、件數、出口、國內、箱數、數量；可點表頭排序
-    (預設依件數降冪)；客戶表可切換「前 12 名／全部」。
-  - 月趨勢：期間涵蓋的每月一列；期間不足 2 個月時改顯示最近 12 個月。
+數字定義與期間規則(與 StatisticsService 一致，詳見該檔檔頭)：
+  - 件數＝紀錄筆數；箱數＝箱數欄加總且同一天同(客戶名稱, 併箱代號)只算 1 箱；
+    數量＝數量欄加總；已刪除的紀錄不列入。
+  - 全頁卡片與表格都依同一期間(含頭含尾，以紀錄日期為準)計算，標題都標示期間。
+  - 首頁區間統計在相同起訖日下，件數／出口／國內／箱數／數量與本頁一致
+    (兩邊都用 helpers.record_date 篩選、helpers.effective_box_count 計箱數)。
 
-> 語意提醒：「件數」= 紀錄筆數(1 筆 = 1 件)；「箱數」= 箱數欄位加總(併箱去重)。
+畫面所有數字取自 statistics_exporter.build_snapshot 產生的同一份 snapshot；
+「匯出統計」直接把這份 snapshot 寫成新的 Excel(不覆蓋資料庫或舊的正式 Excel)，
+所以匯出內容與畫面完全一致。
 """
 from __future__ import annotations
 
+import os
 from datetime import date
 
 from PySide6.QtCore import QDate, Qt
-from PySide6.QtWidgets import (QButtonGroup, QComboBox, QFrame, QGridLayout,
-                               QHBoxLayout, QLabel, QPushButton, QTableWidget,
-                               QTableWidgetItem, QTabWidget, QVBoxLayout,
-                               QWidget)
+from PySide6.QtWidgets import (QButtonGroup, QComboBox, QFileDialog, QFrame,
+                               QGridLayout, QHBoxLayout, QLabel, QMessageBox,
+                               QPushButton, QTableWidget, QTableWidgetItem,
+                               QTabWidget, QVBoxLayout, QWidget)
 
+from src.services import statistics_exporter
+from src.services.statistics_exporter import build_snapshot
 from src.services.statistics_service import (DEFAULT_PERIOD, PERIOD_CUSTOM,
                                              PERIOD_KEYS, StatisticsService,
                                              format_change, format_period,
@@ -36,6 +44,9 @@ from src.services.statistics_service import (DEFAULT_PERIOD, PERIOD_CUSTOM,
 from src.ui.app_context import AppContext
 from src.ui.widgets import SafeDateEdit, autosize, setup_table
 from src.utils import helpers
+from src.utils.logger import get_logger
+
+log = get_logger("statistics")
 
 SETTINGS_KEY = "stats_period"
 TOP_CUSTOMERS = 12
@@ -128,6 +139,7 @@ class StatisticsPage(QWidget):
         self.period_end: date | None = None
         self.prev_start: date | None = None
         self.prev_end: date | None = None
+        self.last_snapshot = None          # 目前畫面的統計數字(匯出用)
         self._build()
         self._sync_period_widgets()
 
@@ -267,6 +279,12 @@ class StatisticsPage(QWidget):
         self.btn_custom.clicked.connect(self.apply_custom)
         row.addWidget(self.btn_custom)
         row.addStretch(1)
+        self.btn_export = QPushButton("匯出統計")
+        self.btn_export.setToolTip(
+            "把目前所選期間的統計(總覽、客戶、公司別、月趨勢、報告類型、運送方式)"
+            "匯出成新的 Excel 檔；不會修改任何紀錄或既有檔案。")
+        self.btn_export.clicked.connect(self.export_statistics)
+        row.addWidget(self.btn_export)
         outer.addLayout(row)
         self.period_label = QLabel("")
         self.period_label.setObjectName("Hint")
@@ -452,6 +470,11 @@ class StatisticsPage(QWidget):
     # 重算
     # ------------------------------------------------------------------ #
     def refresh_data(self):
+        """依目前期間重算並更新畫面。
+
+        所有數字都取自同一份 StatsSnapshot(build_snapshot)；「匯出統計」也直接
+        使用這份 snapshot，確保畫面與匯出檔數字完全一致。
+        """
         recs = self.context.current_records or []
         s = StatisticsService(recs, today=date.today())
         start, end = resolve_period(self.period_key, s.today,
@@ -460,7 +483,9 @@ class StatisticsPage(QWidget):
         self.period_start, self.period_end = start, end
         self.prev_start, self.prev_end = previous_period(self.period_key,
                                                          start, end)
-        ptext = s.period_text
+        snap = build_snapshot(s, self.period_key, self.prev_start, self.prev_end)
+        self.last_snapshot = snap
+        ptext = snap.period_text
         prev_text = format_period(self.prev_start, self.prev_end)
         label = f"目前：{self.period_key}（{ptext}）"
         if self.prev_start is not None:
@@ -470,19 +495,18 @@ class StatisticsPage(QWidget):
         self.period_label.setText(label)
         self._set_card_titles(ptext)
         self._set_date_hint(recs)
-        comp = s.completeness()
-        cmp = s.compare_previous(self.prev_start, self.prev_end)
+        comp = snap.completeness
+        cmp = snap.compare
 
         # ---- 摘要卡 ----
-        self.cards["month"].setText(str(s.period_count()))
+        self.cards["month"].setText(str(snap.count))
         self._set_card_sub("month", f"另有 {comp['ship']} 筆未填出口/國內"
                            if comp["ship"] else "")
-        sh = s.shipment_stats()
-        self.cards["exp"].setText(str(sh["出口"]))
-        self.cards["dom"].setText(str(sh["國內"]))
+        self.cards["exp"].setText(str(snap.export_count))
+        self.cards["dom"].setText(str(snap.domestic_count))
 
         # 數量以 K / KK 呈現；完整數字放在 tooltip 與附註。
-        qty = s.total_quantity()
+        qty = snap.quantity
         self.cards["qty"].setText(helpers.format_qty(qty))
         self.cards["qty"].setToolTip(f"{qty:,}")
         notes = []
@@ -492,7 +516,7 @@ class StatisticsPage(QWidget):
             notes.append(f"另有 {comp['qty']} 筆未填數量")
         self._set_card_sub("qty", "｜".join(notes))
 
-        box = s.total_box_count()
+        box = snap.box
         self.cards["box"].setText(f"{box:,}")
         self.cards["box"].setToolTip(f"{box:,}")
         self._set_card_sub("box", f"另有 {comp['box']} 筆未填箱數"
@@ -501,32 +525,33 @@ class StatisticsPage(QWidget):
             self._set_card_cmp(key, cmp[metric] if cmp else None, prev_text)
 
         # ---- 總覽 ----
-        bx = s.box_count_by_shipment()
-        self.cards["exp_box"].setText(f"{bx['出口']:,}")
-        self.cards["exp_box"].setToolTip(f"{ptext} 出口箱數合計：{bx['出口']:,}")
-        self.cards["dom_box"].setText(f"{bx['國內']:,}")
-        self.cards["dom_box"].setToolTip(f"{ptext} 國內箱數合計：{bx['國內']:,}")
+        self.cards["exp_box"].setText(f"{snap.export_box:,}")
+        self.cards["exp_box"].setToolTip(
+            f"{ptext} 出口箱數合計：{snap.export_box:,}")
+        self.cards["dom_box"].setText(f"{snap.domestic_box:,}")
+        self.cards["dom_box"].setToolTip(
+            f"{ptext} 國內箱數合計：{snap.domestic_box:,}")
 
-        tr = s.transport_summary()
+        tr = snap.transport
         for key, name in (("air", "AIR"), ("boat", "BOAT")):
             self.cards[key].setText(str(tr[name]["count"]))
             self._set_card_sub(key, f"箱數 {tr[name]['box']:,}")
         self.cards["transport_none"].setText(str(tr["未填"]))
 
-        rp = s.report_type_counts()
+        rp = snap.report_types
         for key, name in (("paper", "紙本"), ("elec", "電子"),
                           ("both", "紙本＋電子"), ("report_none", "未填")):
             self.cards[key].setText(str(rp[name]))
 
         # ---- 客戶 / 公司 ----
         top = self.customer_top()
-        cust_rows = s.customer_summary(top=top)
+        cust_rows = snap.customers if top is None else snap.customers[:top]
         scope = (f"前 {top} 名" if top else f"全部 {len(cust_rows)} 位")
         self.customer_title.setText(f"客戶統計（{scope}，{ptext}）")
         self._fill(self.customer_table, cust_rows)
         self._set_merge_hint(s.merged_customer_groups())
         self.company_title.setText(f"公司別統計（{ptext}）")
-        self._fill(self.company_table, s.company_summary())
+        self._fill(self.company_table, snap.companies)
 
         # ---- 月趨勢 ----
         months, in_period = s.trend_months()
@@ -539,4 +564,61 @@ class StatisticsPage(QWidget):
             self.trend_title.setText(f"月趨勢（最近 12 個月：{span}）")
             self.trend_rule.setText(
                 "所選期間少於 2 個月，改顯示最近 12 個月（整月計算）。")
-        self._fill(self.trend_table, s.month_trend(), sortable=False)
+        self._fill(self.trend_table, snap.trend, sortable=False)
+
+    # ------------------------------------------------------------------ #
+    # 匯出統計 Excel(第 3 天)
+    # ------------------------------------------------------------------ #
+    def export_statistics(self):
+        """「匯出統計」按鈕：選存檔位置後匯出目前期間的統計。"""
+        if self.last_snapshot is None:
+            self.refresh_data()
+        default = statistics_exporter.default_filename(self.last_snapshot)
+        path, _ = QFileDialog.getSaveFileName(
+            self, "匯出統計", default, "Excel 檔案 (*.xlsx)")
+        if not path:
+            return None
+        return self.export_to(path)
+
+    def export_to(self, path: str, quiet: bool = False) -> str | None:
+        """把畫面目前的統計(last_snapshot)寫成新 Excel；成功回路徑。
+
+        不可覆蓋資料庫本身或舊的正式 Excel；只產生新檔、不寫回任何紀錄。
+        quiet=True 時不跳訊息框(供測試使用)。
+        """
+        if self.last_snapshot is None:
+            self.refresh_data()
+        raw = path
+        if not path.lower().endswith(".xlsx"):
+            path += ".xlsx"
+        ctx = self.context
+        targets = {os.path.normcase(os.path.abspath(p)) for p in (raw, path)}
+        for protected in (getattr(ctx, "excel_path", ""),
+                          getattr(ctx, "db_path", "")):
+            if protected and os.path.normcase(
+                    os.path.abspath(protected)) in targets:
+                if not quiet:
+                    QMessageBox.warning(
+                        self, "無法匯出",
+                        "匯出檔不可與資料庫或舊的正式 Excel 同一個檔案，"
+                        "請另存其他檔名或位置。")
+                return None
+        try:
+            statistics_exporter.write_workbook(path, self.last_snapshot)
+        except PermissionError:
+            if not quiet:
+                QMessageBox.warning(
+                    self, "匯出失敗",
+                    "無法寫入檔案，可能該檔案正被 Excel 開啟。\n"
+                    "請關閉該檔案或改用其他檔名後再試一次。")
+            return None
+        except Exception as exc:              # noqa: BLE001
+            log.error("匯出統計失敗: %s", exc)
+            if not quiet:
+                QMessageBox.critical(self, "匯出失敗", f"匯出統計失敗：{exc}")
+            return None
+        if not quiet:
+            QMessageBox.information(
+                self, "完成",
+                f"✓ 已匯出統計（{self.last_snapshot.period_text}）至：\n{path}")
+        return path
