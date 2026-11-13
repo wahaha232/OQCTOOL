@@ -185,11 +185,10 @@ def main():
     print("--- 4) 首頁區間統計 vs 統計頁 ---")
     home = win.home
     win.switch_page(win.pages.index(home))
-    for days, idx in ((1, 0), (7, 1), (30, 2)):
-        home._month_span = 0
+    for days in (1, 7, 30):
         home._end_date = T
         home._sync_date_edit(T)
-        home._sync_range_edit(idx)
+        home._sync_range_edit(days)
         home.refresh_data()
         hl = home.data_labels
         page.set_period("自訂", T - timedelta(days=days - 1), T, save=False)
@@ -209,8 +208,7 @@ def main():
           and num(home.data_labels["boxes"].text()) == num(page.cards["box"].text())
           and num(home.data_labels["quantity"].toolTip())
           == num(page.cards["qty"].toolTip()))
-    home._month_span = 0
-    home._sync_range_edit(3)                      # 全部
+    home._sync_range_edit("全部")
     home.refresh_data()
     page.set_period("全部", save=False)
     check("全部：首頁與統計頁件數/箱數/數量一致",

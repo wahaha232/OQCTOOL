@@ -106,7 +106,7 @@ def main() -> int:
 
     from src.services.statistics_service import StatisticsService
     from src.ui.app_context import AppContext
-    from src.ui.home_page import RANGE_INDEX_TODAY, HomePage
+    from src.ui.home_page import HomePage
     from src.ui.records_page import COLUMNS, RecordsPage
     from src.ui.statistics_page import StatisticsPage
     from src.utils.settings_manager import SettingsManager
@@ -159,7 +159,7 @@ def main() -> int:
     home = HomePage(ctx)
     home._end_date = date(2026, 9, 23)
     home._sync_date_edit(date(2026, 9, 23))
-    home._sync_range_edit(RANGE_INDEX_TODAY)
+    home._sync_range_edit("今天")
     home.refresh_data()
     check("首頁 9/23 區間筆數 = 7", home.data_labels["range"].text() == "7",
           f"→ {home.data_labels['range'].text()}")

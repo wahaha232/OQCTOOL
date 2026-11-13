@@ -83,14 +83,14 @@ def main():
     total_recs = len(ctx.current_records)
 
     home = HomePage(ctx)
-    home.range_combo.setCurrentIndex(3)                  # 全部
+    home.set_range("全部")                  # 全部
     app.processEvents()
 
     print("--- 1) 日期快捷篩選(P1-1) ---")
-    check(len(home.quick_buttons) == 4,
+    check(len(home.quick_buttons) == 5,
           f"快捷按鈕數量 = {len(home.quick_buttons)}")
     labels = [b.text() for b in home.quick_buttons]
-    check(labels == ["今天", "近 7 天", "近 30 天", "本月"],
+    check(labels == ["今天", "近 7 天", "近 30 天", "本月", "全部"],
           f"快捷選項 = {labels}")
     # 今天
     home.apply_quick_filter(1, False)
@@ -121,7 +121,7 @@ def main():
     wm = helpers.filter_by_date_window(ctx.current_records, today, span)
     check(home.data_labels["range"].text() == str(len(wm)),
           f"「本月」統計 = {home.data_labels['range'].text()} (期望 {len(wm)})")
-    check(home._month_span == span, f"本月區間天數 = {home._month_span}")
+    check(home.current_range() == "本月", f"目前快捷 = {home.current_range()}")
 
     print("--- 2) 自動刷新已移除(2026/11 改用資料庫) ---")
     check(not hasattr(home, "auto_lbl"), "首頁不再有自動刷新狀態標籤")
@@ -134,7 +134,7 @@ def main():
     home.context.settings.set("auto_refresh_enabled", False)
 
     print("--- 3) 排序(P1-3) ---")
-    home.range_combo.setCurrentIndex(3)
+    home.set_range("全部")
     app.processEvents()
     # 數量升冪
     home.on_sort_changed(6)
@@ -180,10 +180,9 @@ def main():
     check(home.search_edit.maximumWidth() <= 300,
           f"搜尋框簡潔(最大寬 {home.search_edit.maximumWidth()})")
     # 先切到「全部」範圍並清除快捷/排序狀態，確保搜尋基準是全部 45 筆
-    home._month_span = 0
     home._sort_col, home._sort_desc = None, False
     home.search_edit.clear()
-    home.range_combo.setCurrentIndex(3)
+    home.set_range("全部")
     home.refresh_data()                        # 明確重繪(索引可能未變)
     app.processEvents()
     stats_before = {k: v.text() for k, v in home.data_labels.items()}
@@ -232,10 +231,9 @@ def main():
     app.processEvents()
 
     print("--- 5) 分頁(P1-5) ---")
-    home._month_span = 0
     home._sort_col, home._sort_desc = None, False
     home.search_edit.clear()
-    home.range_combo.setCurrentIndex(3)
+    home.set_range("全部")
     home.refresh_data()                        # 明確重繪(索引可能未變)
     app.processEvents()
     listed = len(home._range_rows)
@@ -286,10 +284,10 @@ def main():
     check(before_stats == after_stats, "排序不會改變統計卡片數字")
 
     # 手動日期仍可使用(未被快捷篩選破壞，P1-1)
-    home.range_combo.setCurrentIndex(3)
+    home.set_range("全部")
     app.processEvents()
-    check(home._month_span == 0, "手動切換範圍後離開「本月」快捷模式")
-    home.range_combo.setCurrentIndex(1)
+    check(home.current_range() == "全部", "手動切換範圍後離開「本月」快捷模式")
+    home.set_range("近 7 天")
     app.processEvents()
     home.date_edit.setDate(home.date_edit.date().addDays(-3))
     app.processEvents()
@@ -317,8 +315,7 @@ def main():
     print("--- 資料一致性最終確認(P1 不得改動資料) ---")
     home.search_edit.clear()
     home._sort_col, home._sort_desc = None, False
-    home._month_span = 0
-    home.range_combo.setCurrentIndex(3)
+    home.set_range("全部")
     home.refresh_data()
     app.processEvents()
     expected_qty = sum(int(r.quantity or 0) for r in ctx.current_records)

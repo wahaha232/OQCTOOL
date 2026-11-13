@@ -1,5 +1,5 @@
-"""首頁日期功能檢查：離屏(offscreen)驗證「刷新(讀取當天)」、「最近日期」、
-「指定讀取日期」與「列表最多 30 筆」。
+"""首頁日期功能檢查：離屏(offscreen)驗證「刷新(讀取當天)」、各快捷、「全部」、
+「指定讀取日期」、舊版範圍值轉換與狀態列文字(2026/11 改版)。
 
 執行： QT_QPA_PLATFORM=offscreen python tests/home_date_filter_check.py
 使用 temp 產生的樣本 Excel，不會碰正式檔案。
@@ -30,7 +30,7 @@ def main():
     from PySide6.QtWidgets import QApplication
 
     from src.ui.app_context import AppContext
-    from src.ui.home_page import MAX_TABLE_ROWS, RANGE_INDEX_TODAY, HomePage
+    from src.ui.home_page import HomePage, range_key_from_legacy
     from src.utils.settings_manager import SettingsManager
 
     today = date.today()
@@ -58,64 +58,73 @@ def main():
     use_excel_as_db(ctx, xlsx)      # 2026/11：樣本 Excel 匯入暫存資料庫
 
     page = HomePage(ctx)
-    page.refresh_data()                     # 首次 refresh_data
-    assert page.data_labels["range"].text() == "3", page.data_labels["range"].text()
-    assert page.data_labels["export"].text() == "2"
+    page.refresh_data()                     # 首次：預設「今天」(今日作業)
+    assert page.current_range() == "今天", page.current_range()
+    assert page.data_labels["range"].text() == "2", page.data_labels["range"].text()
+    assert page.data_labels["export"].text() == "1"
     assert page.data_labels["domestic"].text() == "1"
-    assert page.data_labels["companies"].text() == "2"
+    assert "companies" not in page.data_labels
+    assert not hasattr(page, "range_combo") and not hasattr(page, "btn_latest")
 
-    page.refresh_today()                    # 刷新 = 讀取「當天」紀錄
+    page.set_range("近 7 天")              # 近 7 天 → 3 筆
+    assert page.data_labels["range"].text() == "3", page.data_labels["range"].text()
+
+    page.refresh_today()                    # F5/R = 重新讀取並切到今天
     assert page._end_date == today, page._end_date
     assert page.date_edit.date().toString("yyyy/MM/dd") == today.strftime("%Y/%m/%d")
-    assert page.range_combo.currentIndex() == RANGE_INDEX_TODAY
+    assert page.current_range() == "今天"
+    assert page.quick_by_key["今天"].isChecked()
     assert page.data_labels["range"].text() == "2", page.data_labels["range"].text()
     assert page.table.rowCount() == 2
     print("REFRESH STATUS:", page.status_lbl.text())
 
-    page.refresh_latest()                   # 最近日期 = 資料中最新紀錄日期
-    assert page._end_date == today, page._end_date
-    assert page.date_edit.date().toString("yyyy/MM/dd") == today.strftime("%Y/%m/%d")
-
-    page.range_combo.setCurrentIndex(0)     # 當日 → 2 筆
-    assert page.data_labels["range"].text() == "2", page.data_labels["range"].text()
-    assert page.table.rowCount() == 2
-
-    page.range_combo.setCurrentIndex(2)     # 近 30 天 → 4 筆
+    page.apply_quick_key("近 30 天")        # 近 30 天 → 4 筆
     assert page.data_labels["range"].text() == "4", page.data_labels["range"].text()
-
-    page.range_combo.setCurrentIndex(3)     # 全部 → 4 筆
+    page.apply_quick_key("全部")            # 全部 → 4 筆、結束日停用
     assert page.data_labels["range"].text() == "4"
+    assert not page.date_edit.isEnabled()
+    assert "全部資料" in page.status_lbl.text(), page.status_lbl.text()
 
     # 指定日期：以「3 天前」為結束日 + 近 7 天 → 只會含 3 天前那 1 筆
-    page.range_combo.setCurrentIndex(1)     # 近 7 天
-    page._end_date = d3
-    page._sync_date_edit(d3)
-    page.refresh_data()
+    page.set_range("近 7 天", refresh=False)
+    assert page.date_edit.isEnabled()
+    page.date_edit.setDate(page.date_edit.date().addDays(-3))   # 使用者改結束日
+    assert page._end_date == d3, page._end_date
     assert page.data_labels["range"].text() == "1", page.data_labels["range"].text()
     assert page.table.rowCount() == 1
-    assert "近" not in "" and page.status_lbl.text()
     print("STATUS:", page.status_lbl.text())
 
-    # 指定日期(今天) + 當日 → 2 筆
-    page.range_combo.setCurrentIndex(0)
-    page._end_date = today
-    page._sync_date_edit(today)
-    page.refresh_data()
-    assert page.data_labels["range"].text() == "2", page.data_labels["range"].text()
+    # 舊版範圍值轉換：文字、天數、索引字串、垃圾值都不會出錯
+    for raw, want in (("當日", "今天"), ("近 7 天", "近 7 天"), (30, "近 30 天"),
+                      (0, "全部"), ("7", "近 7 天"), ("全部", "全部"),
+                      (None, "今天"), ("亂寫", "今天"), (99, "今天"),
+                      ({"x": 1}, "今天"), (True, "今天")):
+        got = range_key_from_legacy(raw)
+        assert got == want, (raw, got)
+    page.set_range("當日")                  # 舊值直接丟進來也能用
+    assert page.current_range() == "今天"
 
-    # 列表上限：首頁最多只顯示 30 筆(統計仍為全部)
-    assert MAX_TABLE_ROWS == 30, MAX_TABLE_ROWS
+    # 狀態列：不再出現「列表最多顯示 30 筆」，分頁狀態由筆數標籤顯示
     many = [[today.month, datetime(today.year, today.month, today.day),
              f"大量客戶{i:03d}", "力禾", f"SCO-{i:03d}", "出口", "1"]
             for i in range(40)]
     make_sample(xlsx, rows + many)
     use_excel_as_db(ctx, xlsx)              # 重建暫存資料庫(44 筆)
-    page.refresh_today()                    # 重新讀檔(今天 42 筆)
-    page.range_combo.setCurrentIndex(3)     # 全部 → 統計 44 筆
+    page.refresh_today()
+    assert page.data_labels["range"].text() == "42", page.data_labels["range"].text()
+    page.apply_quick_key("全部")
     assert page.data_labels["range"].text() == "44", page.data_labels["range"].text()
     assert page.table.rowCount() == 30, page.table.rowCount()
-    assert f"列表最多顯示 {MAX_TABLE_ROWS} 筆" in page.status_lbl.text()
-    print("CAP STATUS:", page.status_lbl.text())
+    st = page.status_lbl.text()
+    assert "列表最多" not in st and "共 44 筆" in st, st
+    assert "共 44 筆" in page.count_lbl.text(), page.count_lbl.text()
+    assert page.pager_shown() and "第 1 / 2 頁" in page.page_lbl.text()
+    print("CAP STATUS:", st, "|", page.count_lbl.text())
+
+    # 本月：結束日所在月份 1 日起
+    page.apply_quick_key("本月")
+    s0, e0 = page.current_period()
+    assert s0 == date(today.year, today.month, 1) and e0 == today, (s0, e0)
 
     print("HOME DATE FILTER OK")
     return 0

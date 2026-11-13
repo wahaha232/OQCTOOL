@@ -106,7 +106,7 @@ def main():
     # --- 4) 首頁 UI ---
     ctx.reload()
     page = HomePage(ctx)
-    page.range_combo.setCurrentIndex(3)            # 全部
+    page.set_range("全部")            # 全部
     page.refresh_data()
     assert page.table.columnCount() == 9, page.table.columnCount()
     assert page.table.horizontalHeaderItem(6).text() == "數量（K）"

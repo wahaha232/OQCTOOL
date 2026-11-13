@@ -45,14 +45,13 @@ def main() -> int:
 
     source = code_text(value) if hasattr(value, "co_code") else repr(value)
 
-    for token in ("refresh_today", "refresh_latest", "MAX_TABLE_ROWS",
-                  "goto_today", "已刷新", "最近日期", "指定",
-                  "區間數量合計", "區間箱數合計"):
+    for token in ("refresh_today", "range_key_from_legacy", "open_full_statistics",
+                  "goto_today", "已刷新", "查看完整統計", "指定"):
         print(f"  {token!r:20} -> {'OK' if token in source else 'MISSING'}")
 
     ok = all(t in source for t in
-             ("refresh_today", "refresh_latest", "MAX_TABLE_ROWS", "已刷新",
-              "goto_today", "最近日期", "區間數量合計", "區間箱數合計"))
+             ("refresh_today", "range_key_from_legacy", "已刷新",
+              "goto_today", "open_full_statistics", "查看完整統計"))
     print("EXE 含首頁新功能" if ok else "EXE 缺少首頁新功能")
 
     # --- 數量/箱數輸入框元件(修正「打不進數字/上下鈕失效」必須存在) ---

@@ -56,7 +56,7 @@ def make_sample(path, rows):
 def main():
     global checks
     from src.ui.app_context import AppContext
-    from src.ui.home_page import HomePage, RANGE_INDEX_ALL, RANGE_INDEX_TODAY
+    from src.ui.home_page import HomePage
     from src.ui.records_page import EMPTY_DASH, RecordsPage
     from src.ui.statistics_page import StatisticsPage
     from src.utils.settings_manager import SettingsManager
@@ -89,16 +89,16 @@ def main():
     print("--- 1) 日期 / 範圍區(P0-1) ---")
     check(home.date_edit.minimumWidth() >= 120,
           f"日期欄有最小寬度避免截斷 = {home.date_edit.minimumWidth()}")
-    check(home.range_combo.minimumWidth() >= 100,
-          f"範圍選單有最小寬度 = {home.range_combo.minimumWidth()}")
+    check(not hasattr(home, "range_combo") and not hasattr(home, "btn_latest"),
+          "範圍下拉選單與「最近日期」已移除(2026/11 改用快捷)")
     check(hasattr(home, "status_lbl") and not hasattr(home, "auto_lbl"),
           "狀態文字仍存在；自動刷新標籤已移除(2026/11)")
     check(hasattr(home, "update_lbl"), "有「最後更新」標籤(P0-9)")
     check(home.date_edit.isEnabled(), "範圍=當日時日期可編輯")
-    home.range_combo.setCurrentIndex(RANGE_INDEX_ALL)
+    home.set_range("全部")
     app.processEvents()
     check(not home.date_edit.isEnabled(), "範圍=全部時日期停用(避免誤解)")
-    home.range_combo.setCurrentIndex(RANGE_INDEX_TODAY)
+    home.set_range("今天")
     app.processEvents()
     check(home.date_edit.isEnabled(), "切回當日後日期恢復可編輯")
 
@@ -111,14 +111,14 @@ def main():
     check(labels["export"].objectName() == "CardValue", "出口用一般字級")
     check(labels["boxes"].objectName() == "CardValue", "箱數用一般字級")
     check(hasattr(home, "data_subs") and set(home.data_subs) == set(labels),
-          "六張卡片都有附註列容器")
+          "五張卡片都有附註列容器")
 
     print("--- 3) 數值格式沿用既有 formatter(P0-3) ---")
     from src.utils import helpers
     check(labels["range"].text() == "2", f"總筆數 = {labels['range'].text()}")
     check(labels["export"].text() == "0", f"出口 = {labels['export'].text()}")
     check(labels["domestic"].text() == "2", f"國內 = {labels['domestic'].text()}")
-    check(labels["companies"].text() == "1", f"公司數 = {labels['companies'].text()}")
+    check("companies" not in labels, "首頁不再顯示公司數(改看完整統計)")
     # ★ 驗收基準(2026/10)：不足 1000 也以 0.xxxK 呈現 → 444 = 0.444K
     check(labels["quantity"].text() == "0.444K",
           f"區間數量合計 = {labels['quantity'].text()} "
@@ -195,7 +195,7 @@ def main():
           f"(表格 {home.table.height()}px / 頁面 {home.height()}px)")
     check(all(lbl.parent().height() <= 40 for lbl in home.data_labels.values()),
           "統計卡片為緊湊橫式(高度 <= 40px)")
-    check(len(home.quick_buttons) == 4 and home.quick_buttons[0].objectName() == "Quick",
+    check(len(home.quick_buttons) == 5 and home.quick_buttons[0].objectName() == "Quick",
           "快捷鈕併入控制列(樣式 Quick)")
     check(home.card_rows == {}, "card_rows 介面保留(不破壞呼叫端)")
 

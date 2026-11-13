@@ -123,12 +123,12 @@ def main() -> int:
     print("  [OK ] 資料庫年份正確，未再寫入錯誤年份")
 
     # 首頁應統計到這一筆
-    from src.ui.home_page import RANGE_INDEX_TODAY, HomePage
+    from src.ui.home_page import HomePage
     home = HomePage(ctx)
     ctx.reload()
     home._end_date = today
     home._sync_date_edit(today)
-    home._sync_range_edit(RANGE_INDEX_TODAY)
+    home._sync_range_edit("今天")
     home.refresh_data()
     print(f"  首頁今日筆數 = {home.data_labels['range'].text()}")
     if home.data_labels["range"].text() != "1":

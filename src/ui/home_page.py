@@ -5,9 +5,10 @@
 新增(2026/09)：
   1. 刷新功能：重新讀取資料，並自動以「系統當天」為區間結束日、
      範圍切到「當日」，也就是刷新即讀取「今天的紀錄」。
-  2. 最近日期：可一鍵跳到資料內最新紀錄日期(維持原本行為的次要按鈕)。
-  3. 指定讀取日期：可自選區間結束日(搭配往前天數)，只統計/顯示該區間資料。
-  4. 列表最多顯示 30 筆(統計卡片仍以整個區間為準)。
+  2. (2026/11 移除)最近日期按鈕與「範圍」下拉選單：改由日期快捷
+     (今天／近 7 天／近 30 天／本月／全部)＋結束日涵蓋。
+  3. 指定讀取日期：可自選區間結束日(搭配快捷天數)，只統計/顯示該區間資料。
+  4. 列表分頁顯示(每頁 30 筆；統計卡片仍以整個區間為準)。
   5. (2026/11 移除)自動刷新：原本定時重讀 Excel 以發現外部修改；改用內建
      資料庫後只有本程式會寫入，存檔/編輯/刪除後由 refresh_data_pages 即時更新，
      已不需要。跨日換日由 showEvent 與主視窗的跨日計時器負責。
@@ -27,7 +28,7 @@ from datetime import date, datetime
 
 from PySide6.QtCore import QDate, Qt, QTimer
 from PySide6.QtGui import QKeySequence, QShortcut
-from PySide6.QtWidgets import (QComboBox, QDateEdit, QFrame, QGridLayout,
+from PySide6.QtWidgets import (QDateEdit, QFrame, QGridLayout,
                                QHBoxLayout, QLabel, QLineEdit,
                                QMessageBox, QPushButton, QTableWidget,
                                QVBoxLayout, QWidget)
@@ -40,17 +41,40 @@ from src.utils.logger import get_logger
 
 log = get_logger("home")
 
-# P1-1：日期快捷篩選(常用選項一鍵切換；手動日期篩選仍完整保留)
-#   (按鈕文字, 往前天數, 是否為「本月」特殊區間)
+# 日期快捷(2026/11 介面最佳化第 2 天：取代原本的「範圍」下拉選單與「最近日期」)
+#   (按鈕文字, 往前天數(含結束日；0＝不限), 是否為「本月」特殊區間)
+#   「本月」＝結束日所在月份的 1 日到結束日；「全部」＝不限日期(結束日停用)。
 QUICK_FILTERS = [("今天", 1, False), ("近 7 天", 7, False),
-                 ("近 30 天", 30, False), ("本月", 0, True)]
+                 ("近 30 天", 30, False), ("本月", 0, True), ("全部", 0, False)]
+RANGE_TODAY = "今天"
+RANGE_MONTH = "本月"
+RANGE_ALL = "全部"
+DEFAULT_RANGE = RANGE_TODAY    # 首頁定位為「今日作業」：預設顯示今天
+_RANGE_DAYS = {k: d for k, d, _m in QUICK_FILTERS}
 
-# 首頁可選的「往前天數」(含結束日)；0 = 全部資料
-RANGE_OPTIONS = [("當日", 1), ("近 7 天", 7), ("近 30 天", 30), ("全部", 0)]
-DEFAULT_RANGE_START = 1        # 預設顯示「近 7 天」
-RANGE_INDEX_TODAY = 0          # 「當日」在 RANGE_OPTIONS 的索引
-RANGE_INDEX_ALL = 3            # 「全部」在 RANGE_OPTIONS 的索引
-MAX_TABLE_ROWS = 30            # 列表最多顯示筆數(僅影響顯示，統計仍為全部)
+# 舊版「範圍」下拉選單的值(文字或往前天數)→ 對應的快捷
+_LEGACY_RANGE = {"當日": RANGE_TODAY, "今天": RANGE_TODAY, "近 7 天": "近 7 天",
+                 "近7天": "近 7 天", "近 30 天": "近 30 天", "近30天": "近 30 天",
+                 "本月": RANGE_MONTH, "全部": RANGE_ALL,
+                 1: RANGE_TODAY, 7: "近 7 天", 30: "近 30 天", 0: RANGE_ALL}
+
+
+def range_key_from_legacy(value) -> str:
+    """把舊版記錄的範圍值(「當日」「近 7 天」…或天數 1/7/30/0)轉成目前的
+    快捷名稱；無法辨識一律回預設「今天」，不會丟例外。"""
+    if isinstance(value, bool) or value is None:
+        return DEFAULT_RANGE
+    if isinstance(value, str):
+        v = value.strip()
+        if v in _LEGACY_RANGE:
+            return _LEGACY_RANGE[v]
+        try:
+            value = int(v)
+        except ValueError:
+            return DEFAULT_RANGE
+    if isinstance(value, (int, float)):
+        return _LEGACY_RANGE.get(int(value), DEFAULT_RANGE)
+    return DEFAULT_RANGE
 
 # P1-5：分頁(僅首頁列表；統計卡片仍以整個區間為準，不受分頁影響)
 PAGE_SIZE = 30
@@ -102,14 +126,14 @@ class HomePage(QWidget):
         self._page = 0                         # P1-5：目前分頁(0-based)
         self._sort_col = None                  # P1-3：目前排序欄
         self._sort_desc = False                # P1-3：是否遞減
-        self._month_span = 0                   # P1-1：「本月」快捷的區間天數
+        self._range_key = DEFAULT_RANGE        # 目前快捷(今天/近 7 天/近 30 天/本月/全部)
         self._range_raw = []                   # 目前區間未搜尋前的資料
         self._range_rows = []                  # 搜尋/排序後要顯示的資料
         self._pager_wanted = False             # P1-5：分頁列是否應顯示
         self._today_marker = date.today()      # 跨日偵測(回到首頁／主視窗跨日計時器)
         self._build()
         self._install_shortcuts()
-        self._sync_date_enabled()
+        self._sync_range_edit(DEFAULT_RANGE)
 
     # ------------------------------------------------------------------ #
     # 版面
@@ -223,47 +247,36 @@ class HomePage(QWidget):
         self.date_edit.dateChanged.connect(self._on_date_changed)
         row.addWidget(self.date_edit)
 
-        row.addWidget(QLabel("範圍:"))
-        self.range_combo = QComboBox()
-        for cap, days in RANGE_OPTIONS:
-            self.range_combo.addItem(cap, days)
-        self.range_combo.setCurrentIndex(DEFAULT_RANGE_START)
-        self.range_combo.setMinimumWidth(104)
-        self.range_combo.currentIndexChanged.connect(self._on_range_changed)
-        row.addWidget(self.range_combo)
-
-        self.btn_today = QPushButton("&今天")
-        self.btn_today.setToolTip("把結束日設為系統今日並重新統計。")
-        self.btn_today.clicked.connect(self.goto_today)
-        row.addWidget(self.btn_today)
-
         self.btn_refresh = QPushButton("↻ 刷新(&F5)")
         self.btn_refresh.setObjectName("Primary")
         self.btn_refresh.setToolTip(
-            "重新讀取資料，並以系統今日為結束日，只看「今天的紀錄」。")
+            "重新讀取資料並切到今天（快捷鍵 F5 或 R）。")
         self.btn_refresh.clicked.connect(self.refresh_today)
         row.addWidget(self.btn_refresh)
 
-        self.btn_latest = QPushButton("最近日期")
-        self.btn_latest.setToolTip(
-            "重新讀取資料，並跳到資料中「最近的日期」，方便查看最後登打的紀錄。")
-        self.btn_latest.clicked.connect(self.refresh_latest)
-        row.addWidget(self.btn_latest)
-
         row.addStretch(1)
 
-        # ---------- 同一列：日期快捷篩選 (P1-1，原本獨立一列，現併入以省高度) ----------
+        # ---------- 日期快捷：今天／近 7 天／近 30 天／本月／全部 ----------
         row.addWidget(QLabel("快捷:"))
         self.quick_buttons = []
+        self.quick_by_key = {}
         for text, days, is_month in QUICK_FILTERS:
             qb = QPushButton(text)
             qb.setObjectName("Quick")
-            qb.setToolTip(("查詢本月（1 日至月底）" if is_month
-                           else f"以結束日往前 {days} 天"))
-            qb.clicked.connect(
-                lambda _=False, d=days, m=is_month: self.apply_quick_filter(d, m))
+            qb.setCheckable(True)
+            if is_month:
+                tip = "結束日所在月份的 1 日到結束日"
+            elif text == RANGE_ALL:
+                tip = "不限日期，顯示全部紀錄"
+            elif days == 1:
+                tip = "只看今天（結束日設為今天）"
+            else:
+                tip = f"以結束日往前 {days} 天"
+            qb.setToolTip(tip)
+            qb.clicked.connect(lambda _=False, k=text: self.apply_quick_key(k))
             row.addWidget(qb)
             self.quick_buttons.append(qb)
+            self.quick_by_key[text] = qb
         outer.addLayout(row)
 
         # ---------- 第二列：資料狀態 / 最後更新 ----------
@@ -294,12 +307,13 @@ class HomePage(QWidget):
         grid.setVerticalSpacing(6)
 
         # (key, 標題, 是否核心突出)
-        core = [("range", "區間總筆數", True),
-                ("export", "區間出口", False),
-                ("domestic", "區間國內", False)]
-        detail = [("companies", "區間公司數", False),
-                  ("quantity", "區間數量合計", False),
-                  ("boxes", "區間箱數合計", False)]
+        # 2026/11：首頁定位為「今日作業」，只留件數/出口/國內/箱數/數量；
+        # 公司數等詳細統計請按「查看完整統計」到統計分析頁。
+        core = [("range", "件數", True),
+                ("export", "出口", False),
+                ("domestic", "國內", False)]
+        detail = [("boxes", "箱數", False),
+                  ("quantity", "數量", False)]
 
         data = {}
         subs = {}
@@ -329,6 +343,10 @@ class HomePage(QWidget):
                 subs[key] = sub_lbl
                 grid.addWidget(card, r, c, 1, 1)
             grid.setColumnStretch(r, 0)
+        self.btn_full_stats = QPushButton("查看完整統計 ›")
+        self.btn_full_stats.setToolTip("切到［統計分析］，帶入與首頁相同的期間。")
+        self.btn_full_stats.clicked.connect(self.open_full_statistics)
+        grid.addWidget(self.btn_full_stats, 1, 2, 1, 1)
         for c in range(3):
             grid.setColumnStretch(c, 1)          # 六張卡等寬，視覺對齊
         self.data_labels = data
@@ -417,7 +435,7 @@ class HomePage(QWidget):
         return self._end_date or self._to_date(self.date_edit.date())
 
     def _current_days(self) -> int:
-        return int(self.range_combo.currentData() or 0)
+        return int(_RANGE_DAYS.get(self._range_key, 0))
 
     def _set_status(self, text: str):
         self.status_lbl.setText(text or "")
@@ -427,56 +445,74 @@ class HomePage(QWidget):
         self.date_edit.setDate(QDate(value.year, value.month, value.day))
         self.date_edit.blockSignals(False)
 
-    def _sync_range_edit(self, index: int):
-        """以程式切換範圍選單，不觸發 currentIndexChanged(由呼叫端自行重繪)。"""
-        self.range_combo.blockSignals(True)
-        self.range_combo.setCurrentIndex(index)
-        self.range_combo.blockSignals(False)
+    def _sync_range_edit(self, key):
+        """以程式切換目前快捷(不重繪；由呼叫端自行重繪)。舊值會先轉換。"""
+        key = key if key in _RANGE_DAYS else range_key_from_legacy(key)
+        self._range_key = key
+        for k, btn in getattr(self, "quick_by_key", {}).items():
+            btn.setChecked(k == key)
+        self._sync_date_enabled()
+
+    def set_range(self, key, refresh: bool = True):
+        """切換快捷範圍(不改結束日)；舊版範圍值(「當日」、天數…)會自動轉換。"""
+        self._sync_range_edit(key)
+        self._page = 0
+        if refresh:
+            self.refresh_data()
+
+    def current_range(self) -> str:
+        return self._range_key
 
     def _on_date_changed(self, _qdate: QDate):
-        """使用者自選日期 → 立即以該日為結束日重新統計。"""
+        """使用者自選日期 → 以該日為結束日、沿用目前快捷的天數重新統計。"""
         self._end_date = self._to_date(self.date_edit.date())
-        self._month_span = 0            # 手動改日期 → 離開「本月」快捷模式
-        self._page = 0
-        self.refresh_data()
-
-    def _on_range_changed(self, _index: int):
-        """使用者切換範圍 → 重新統計；範圍為「全部」時日期無作用，予以停用(P0-1)。"""
-        self._month_span = 0            # 手動改範圍 → 離開「本月」快捷模式
-        self._sync_date_enabled()
         self._page = 0
         self.refresh_data()
 
     # ------------------------------------------------------------------ #
     # P1：日期快捷篩選 / 搜尋 / 排序 / 分頁 / 快捷鍵
     # ------------------------------------------------------------------ #
-    def apply_quick_filter(self, days: int, is_month: bool = False):
-        """日期快捷篩選(P1-1)：一鍵套用常用區間；手動日期篩選仍完整保留。
+    def apply_quick_key(self, key: str):
+        """日期快捷：結束日設為今天並套用對應範圍(「全部」不改日期)。"""
+        key = key if key in _RANGE_DAYS else range_key_from_legacy(key)
+        if key != RANGE_ALL:
+            self._end_date = date.today()
+            self._sync_date_edit(self._end_date)
+        self.set_range(key)
 
-        - is_month=True：「本月」＝結束日設為今日、範圍＝全部筆數但只留本月
-          (做法：設結束日為今日並用「近 30 天」以外的月界處理)。
-        - 其他：以「今天」為結束日，套用對應的往前天數。
-        不會改動任何統計公式，只是把既有的日期/範圍控制設成對應值。
-        """
-        self._end_date = date.today()
-        self._sync_date_edit(self._end_date)
-        if is_month:
-            # 本月：以「本月 1 日」為起、今日為結束 → 以天數換算套用既有區間邏輯
-            first = date(self._end_date.year, self._end_date.month, 1)
-            span = (self._end_date - first).days + 1
-            self._month_span = span
-            self._sync_range_edit(RANGE_INDEX_ALL)
-            self._active_quick = "本月"
-        else:
-            self._month_span = 0
-            idx = next((i for i, (_c, d) in enumerate(RANGE_OPTIONS)
-                        if d == days), DEFAULT_RANGE_START)
-            self._sync_range_edit(idx)
-            self._active_quick = next((c for c, d, m in QUICK_FILTERS
-                                       if d == days and not m), "")
-        self._sync_date_enabled()
-        self._page = 0
-        self.refresh_data()
+    def apply_quick_filter(self, days: int, is_month: bool = False):
+        """相容舊呼叫：依天數/本月套用快捷。"""
+        self.apply_quick_key(RANGE_MONTH if is_month
+                             else range_key_from_legacy(int(days)))
+
+    def current_period(self):
+        """目前首頁期間 (start, end)；「全部」回 (None, None)。"""
+        end = self._current_end_date()
+        if self._range_key == RANGE_ALL:
+            return None, None
+        if self._range_key == RANGE_MONTH:
+            return date(end.year, end.month, 1), end
+        return helpers.date_window(end, self._current_days())
+
+    def open_full_statistics(self):
+        """切到統計分析頁並帶入相同期間(不改使用者記在設定的統計期間)。"""
+        win = self.window()
+        stats = getattr(win, "stats", None)
+        if stats is None or not hasattr(win, "switch_page"):
+            return False
+        start, end = self.current_period()
+        try:
+            if start is None:
+                stats.set_period("全部", save=False)
+            elif self._range_key == RANGE_MONTH and end == date.today():
+                stats.set_period("本月", save=False)
+            else:
+                stats.set_period("自訂", start, end, save=False)
+        except Exception as exc:          # noqa: BLE001 - 帶入失敗仍切頁
+            log.warning("帶入統計期間失敗: %s", exc)
+        pages = getattr(win, "pages", None)
+        win.switch_page(pages.index(stats) if pages and stats in pages else 3)
+        return True
 
     def _on_search_changed(self, _text: str):
         """搜尋變更 → 以 debounce 重繪列表(P1-4)，避免每打一個字就重繪。"""
@@ -607,7 +643,7 @@ class HomePage(QWidget):
         """範圍＝「全部」時，結束日不參與篩選，停用以避免誤解(P0-1)。"""
         if not hasattr(self, "date_edit"):
             return
-        is_all = self.range_combo.currentIndex() == RANGE_INDEX_ALL
+        is_all = self._range_key == RANGE_ALL
         self.date_edit.setEnabled(not is_all)
         self.date_edit.setToolTip(
             "範圍為「全部」時不需指定日期。" if is_all
@@ -653,7 +689,7 @@ class HomePage(QWidget):
         self._sync_update_label()
 
     def refresh_today(self):
-        """刷新：重新讀取資料，結束日設為系統今日，範圍切到「當日」。
+        """刷新(F5/R)：重新讀取資料並切到今天(結束日＝系統今日、快捷＝今天)。
 
         也就是刷新後看到的就是「今天的紀錄」與今日統計。
         """
@@ -664,43 +700,23 @@ class HomePage(QWidget):
         self._latest_date = self._latest_date_of(recs)
         self._end_date = date.today()
         self._sync_date_edit(self._end_date)
-        self._sync_range_edit(RANGE_INDEX_TODAY)
+        self._sync_range_edit(RANGE_TODAY)
         self._render(recs)
         today_rows = helpers.filter_by_date_window(recs, self._end_date, 1)
         self._set_status(
             f"已刷新｜今天 {self._end_date.strftime('%Y/%m/%d')}"
             f"｜{len(today_rows)} 筆")
 
-    def refresh_latest(self):
-        """重新讀取資料，並自動跳到資料中「最近的日期」。"""
-        recs = self._read_all()
-        if recs is None:
-            return
-        self._store_refresh_time()
-        latest = self._latest_date_of(recs)
-        self._latest_date = latest
-        self._end_date = latest or date.today()
-        self._sync_date_edit(self._end_date)
-        self._render(recs)
-        if latest is None:
-            self._set_status("尚無含日期的紀錄")
-        else:
-            self._set_status(f"最近日期：{latest.strftime('%Y/%m/%d')}")
-
     def goto_today(self):
-        """把結束日設為系統今日、範圍切到「當日」並重新統計(不重新讀檔)。"""
-        self._end_date = date.today()
-        self._sync_date_edit(self._end_date)
-        self._sync_range_edit(RANGE_INDEX_TODAY)
-        self.refresh_data()
+        """把結束日設為系統今日、快捷切到「今天」並重新統計(不重新讀檔)。"""
+        self.apply_quick_key(RANGE_TODAY)
 
     def refresh_data(self):
         """頁面刷新：不重新讀檔，依目前選擇的日期/範圍重新統計與顯示。"""
         if self._end_date is None:
-            recs = self.context.current_records
-            latest = self._latest_date_of(recs)
-            self._latest_date = latest
-            self._end_date = latest or date.today()
+            # 首頁＝今日作業：第一次顯示一律以今天為結束日
+            self._latest_date = self._latest_date_of(self.context.current_records)
+            self._end_date = date.today()
             self._sync_date_edit(self._end_date)
         self._render(self.context.current_records)
 
@@ -710,26 +726,20 @@ class HomePage(QWidget):
     def _render(self, recs):
         end = self._current_end_date()
         days = self._current_days()
+        if self._range_key == RANGE_MONTH:
+            # 本月：結束日所在月份 1 日 ~ 結束日(沿用 filter_by_date_window)
+            days = (end - date(end.year, end.month, 1)).days + 1
         if days <= 0:
             start, rows = None, list(recs or [])
         else:
             start, end = helpers.date_window(end, days)
             rows = helpers.filter_by_date_window(recs, end, days)
 
-        # P1-1：「本月」快捷篩選 → 以本月 1 日為起、結束日為止(不新增統計公式，
-        # 只把既有的 helpers.filter_by_date_window 套用在算好的天數上)。
-        month_span = getattr(self, "_month_span", 0)
-        if month_span:
-            start, end = helpers.date_window(end, month_span)
-            rows = helpers.filter_by_date_window(recs, end, month_span)
-
         self.data_labels["range"].setText(str(len(rows)))
         self.data_labels["export"].setText(
             str(sum(1 for r in rows if r.shipment_type == "出口")))
         self.data_labels["domestic"].setText(
             str(sum(1 for r in rows if r.shipment_type == "國內")))
-        self.data_labels["companies"].setText(
-            str(len({r.company for r in rows if r.company})))
         # 數量／箱數統計：整個區間加總(不限列表顯示筆數)
         # 數量以 K / KK 呈現；完整數字放在 tooltip 與卡片附註(P0-3)。
         total_qty = sum(int(r.quantity or 0) for r in rows)
@@ -757,9 +767,7 @@ class HomePage(QWidget):
 
         span = ("全部資料" if start is None
                 else f"{start.strftime('%Y/%m/%d')} ~ {end.strftime('%Y/%m/%d')}")
-        self._set_status(f"{span}｜{len(rows)} 筆"
-                         + (f"（列表最多顯示 {MAX_TABLE_ROWS} 筆）"
-                            if len(rows) > MAX_TABLE_ROWS else "")
+        self._set_status(f"{self._range_key}｜{span}｜共 {len(rows)} 筆"
                          + self._out_of_window_hint())
         self._sync_update_label()
 
