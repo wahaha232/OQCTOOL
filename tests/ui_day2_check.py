@@ -194,6 +194,8 @@ def main():
         check("再加公司 → 0 筆", len(records._rows) == 0, records.count_lbl.text())
         records.company_filter.setCurrentText("健略")
         records.search_edit.setText("客戶D")
+        check("搜尋有防抖(打字當下先排程重繪)", records._search_timer.isActive())
+        records.flush_search()
         check("再加關鍵字 → 1 筆", len(records._rows) == 1)
         check("有篩選時匯出預設篩選結果", records.has_filters())
         out = os.path.join(tmp, "filtered.xlsx")

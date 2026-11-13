@@ -54,6 +54,17 @@ def run() -> int:
 
     settings = SettingsManager()
     context = AppContext(settings)
+
+    # 同一個資料庫只允許開一個視窗(避免兩個視窗各拿舊資料)。
+    from src.utils.single_instance import acquire
+    lock = acquire(context.db_path)
+    if lock is None:
+        QMessageBox.information(
+            None, APP_NAME,
+            "程式已經在執行中。\n\n請到工作列或系統匣(右下角)找到已開啟的視窗。")
+        return 0
+    app._oqc_instance_lock = lock      # 保留參考到程式結束(結束時自動解鎖)
+
     theme = settings.get("theme", "light")
     apply_theme(app, theme == "dark")
 

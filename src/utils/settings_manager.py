@@ -6,6 +6,7 @@ SettingsManager
 """
 from __future__ import annotations
 
+import copy
 import json
 import os
 import sys
@@ -109,7 +110,9 @@ DEFAULTS = {
 class SettingsManager:
     def __init__(self, file_path: str | None = None):
         self.file_path = file_path or default_config_path()
-        self.data = dict(DEFAULTS)
+        # 深層複製：DEFAULTS 內含 list(keyword_warnings)，淺層複製會讓各實例
+        # 與模組預設值共用同一個清單，原地修改時互相汙染。
+        self.data = copy.deepcopy(DEFAULTS)
         self._saved_snapshot: str | None = None
         self.load()
 

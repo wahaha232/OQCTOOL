@@ -20,7 +20,7 @@ from __future__ import annotations
 import os
 from datetime import date, datetime
 
-from PySide6.QtCore import QDate, Qt
+from PySide6.QtCore import QDate, Qt, QTimer
 from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QDateEdit, QDialog,
                                QDialogButtonBox, QFileDialog, QHBoxLayout,
@@ -36,6 +36,8 @@ from src.ui.app_context import AppContext
 from src.ui.widgets import autosize, fill_row, setup_table
 from src.utils import helpers
 from src.utils.logger import get_logger
+
+SEARCH_DEBOUNCE_MS = 220      # 搜尋框停頓多久後才重繪(毫秒)
 
 log = get_logger("records")
 
@@ -149,7 +151,14 @@ class RecordsPage(QWidget):
         top.addWidget(QLabel("搜尋:"))
         self.search_edit = QLineEdit()
         self.search_edit.setPlaceholderText("客戶 / 公司 / 出通單號 / 日期…")
-        self.search_edit.textChanged.connect(self.apply_filter)
+        # 搜尋防抖：連續打字時只在停頓 220ms 後重繪一次(與首頁一致)；
+        # 每打一個字就重建上千列表格會卡頓。按 Enter 立即套用。
+        self._search_timer = QTimer(self)
+        self._search_timer.setSingleShot(True)
+        self._search_timer.setInterval(SEARCH_DEBOUNCE_MS)
+        self._search_timer.timeout.connect(self.apply_filter)
+        self.search_edit.textChanged.connect(self._search_timer.start)
+        self.search_edit.returnPressed.connect(self.flush_search)
         top.addWidget(self.search_edit, 1)
         top.addWidget(QLabel("公司:"))
         self.company_filter = QComboBox()
@@ -361,7 +370,13 @@ class RecordsPage(QWidget):
             return self._rows[idx].record_id
         return None
 
+    def flush_search(self):
+        """有尚未套用的搜尋字串就立即套用(匯出等動作前呼叫，避免用到舊結果)。"""
+        if self._search_timer.isActive():
+            self.apply_filter()
+
     def apply_filter(self):
+        self._search_timer.stop()
         # 重繪前記住選取列與捲動位置，重繪後盡量還原(編輯/刪除後同步用)
         keep_id = self._selected_record_id()
         vbar = self.table.verticalScrollBar()
@@ -507,6 +522,7 @@ class RecordsPage(QWidget):
 
     def export_excel(self):
         """匯出 Excel：從資料庫讀取，產生新檔(不寫回任何既有 Excel)。"""
+        self.flush_search()
         ctx = self.context
         if not ctx.has_database():
             QMessageBox.information(self, "無資料", "尚未建立資料庫，沒有可匯出的資料。")
@@ -527,6 +543,7 @@ class RecordsPage(QWidget):
     def export_to(self, path: str, only_filtered: bool = False,
                   include_deleted: bool = False) -> int | None:
         """匯出到 path；回傳筆數，失敗或取消回 None。"""
+        self.flush_search()
         ctx = self.context
         target = os.path.normcase(os.path.abspath(path))
         # 修正(2026/10)：不可覆蓋舊的正式 Excel；也不可覆蓋資料庫本身。

@@ -372,11 +372,8 @@ class SqliteRecordRepository(RecordRepository):
                 "AND customer <> '' ORDER BY id").fetchall()
         finally:
             conn.close()
-        seen: list[str] = []
-        for (name,) in rows:
-            if name not in seen:
-                seen.append(name)
-        return seen
+        # 依首次出現順序去重(dict 保留插入順序，查找為常數時間)。
+        return list(dict.fromkeys(name for (name,) in rows))
 
     def list_export_rows(self, include_deleted: bool = False) -> list:
         """匯出 Excel 用：紀錄＋刪除註記＋報告類型原文(依紀錄編號排序)。"""
