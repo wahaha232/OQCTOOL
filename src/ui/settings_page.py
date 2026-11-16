@@ -429,6 +429,11 @@ class SettingsPage(QWidget):
         dlg.exec()
         if dlg.restored:
             self.reload_all()
+            if self.context.last_error:          # v1.12.2：還原後讀不到資料要明確提示
+                QMessageBox.warning(
+                    self, "還原後無法讀取資料庫",
+                    f"{self.context.last_error}\n\n請再按「從備份還原…」，選擇類型為"
+                    "「還原前」的那一份，即可回到還原之前的狀態。")
         return dlg
 
     def backup_folder(self) -> str:

@@ -226,3 +226,59 @@ def test_close_flag_is_reset(qapp, tmp_path):
     win._quit_confirmed = True
     win.closeEvent(QCloseEvent())
     assert win._quit_confirmed is False
+
+
+# ---------------------------------------------------------------- v1.12.2
+def test_restore_rejects_newer_schema_backup(tmp_path):
+    """較新版本程式的備份：清單標示不可用，強行還原也會被擋，正式資料庫不動。"""
+    import sqlite3
+    from src.services import db_restore
+    from src.services import sqlite_repository as sq
+    ctx = make_context(tmp_path, [sample_record(0)])
+    newer = ctx.make_backup_service().create_backup()
+    c = sqlite3.connect(newer)
+    c.execute(f"PRAGMA user_version = {sq.SCHEMA_VERSION + 1}")
+    c.commit()
+    c.close()
+    info = [b for b in db_restore.list_backups(ctx.db_path) if b.path == newer][0]
+    assert not info.ok and "較新版本" in info.problem
+    before = open(ctx.db_path, "rb").read()
+    with pytest.raises(db_restore.RestoreError, match="較新版本"):
+        db_restore.restore_from_backup(ctx.db_path, newer)
+    assert open(ctx.db_path, "rb").read() == before
+    assert len(ctx.make_repository().list_records()) == 1
+
+
+def test_fallback_before_restore_backup_is_listed(tmp_path, monkeypatch):
+    """一般備份方式失敗時改用檔案複製的「還原前」備份，也要出現在清單裡。"""
+    from src.services import backup_service as bs
+    from src.services import db_restore
+    ctx = make_context(tmp_path, [sample_record(0)])
+    good = ctx.make_backup_service().create_backup()
+    monkeypatch.setattr(bs.SqliteBackupService, "create_backup",
+                        lambda self, label=None: None)
+    before = db_restore.restore_from_backup(ctx.db_path, good)
+    monkeypatch.undo()
+    listed = {b.path: b for b in db_restore.list_backups(ctx.db_path)}
+    assert before in listed and listed[before].label == "還原前" and listed[before].ok
+
+
+def test_settings_warns_when_restored_db_unreadable(qapp, tmp_path, monkeypatch):
+    from src.ui import restore_dialog
+    from src.ui.settings_page import SettingsPage
+    ctx = make_context(tmp_path, [sample_record(0)])
+    page = SettingsPage(ctx)
+    warned = []
+    monkeypatch.setattr(QMessageBox, "warning", lambda *a, **k: warned.append(a[2]))
+
+    class _Fake:
+        restored = True
+
+        def __init__(self, *a, **k):
+            pass
+
+        def exec(self):
+            open(ctx.db_path, "wb").close()             # 模擬還原後讀不到
+    monkeypatch.setattr(restore_dialog, "RestoreDialog", _Fake)
+    page.open_restore_dialog()
+    assert warned and "還原前" in warned[0]

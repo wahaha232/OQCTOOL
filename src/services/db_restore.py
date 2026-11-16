@@ -21,7 +21,7 @@ from datetime import datetime
 from pathlib import Path
 
 from src.services.backup_service import SqliteBackupService
-from src.services.sqlite_repository import has_records_table
+from src.services.sqlite_repository import SCHEMA_VERSION, has_records_table
 from src.services.storage_errors import StorageError
 from src.utils.logger import get_logger
 
@@ -57,6 +57,15 @@ def backup_dir_for(db_path: str) -> str:
     return os.path.join(os.path.dirname(os.path.abspath(db_path)), "backup")
 
 
+def _newer_schema_text(conn) -> str:
+    """資料庫結構版本比目前程式新時回傳說明，否則回空字串。"""
+    version = conn.execute("PRAGMA user_version").fetchone()[0]
+    if version > SCHEMA_VERSION:
+        return (f"來自較新版本的程式(資料庫版本 {version}，目前程式只支援到 "
+                f"{SCHEMA_VERSION})，請更新程式後再還原")
+    return ""
+
+
 def _inspect(path: str) -> tuple[bool, str, int | None, int | None]:
     """唯讀檢查一個備份檔：(可用, 問題說明, 有效筆數, 已刪除筆數)。"""
     if os.path.getsize(path) == 0:
@@ -70,6 +79,10 @@ def _inspect(path: str) -> tuple[bool, str, int | None, int | None]:
         if (conn.execute("PRAGMA user_version").fetchone()[0] == 0
                 or not has_records_table(conn)):
             return False, "不是本程式的資料庫", None, None
+        # v1.12.2：較新版本程式產生的備份，目前程式讀不了 → 不可還原(否則換上後畫面空白)
+        newer = _newer_schema_text(conn)
+        if newer:
+            return False, newer, None, None
         check = conn.execute("PRAGMA quick_check").fetchone()[0]
         if str(check).lower() != "ok":
             return False, f"完整性檢查未通過：{check}", None, None
@@ -130,7 +143,7 @@ def restore_from_backup(db_path: str, backup_path: str) -> str:
             stamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")[:-3]
             stem = os.path.splitext(os.path.basename(db_path))[0]
             before = os.path.join(backup_dir_for(db_path),
-                                  f"{stem}_backup_before_restore_{stamp}_raw.db")
+                                  f"{stem}_backup_before_restore_{stamp}.db")
             try:
                 os.makedirs(os.path.dirname(before), exist_ok=True)
                 shutil.copy2(db_path, before)
@@ -148,12 +161,18 @@ def restore_from_backup(db_path: str, backup_path: str) -> str:
             try:
                 src.backup(dst)
                 check = dst.execute("PRAGMA quick_check").fetchone()[0]
+                # 換上前再確認一次結構(避免檢查後備份檔被換掉)
+                newer = _newer_schema_text(dst)
+                foreign = not has_records_table(dst)
             finally:
                 dst.close()
         finally:
             src.close()
         if str(check).lower() != "ok":
             raise RestoreError(f"還原後的檔案檢查未通過：{check}")
+        if newer or foreign:
+            raise RestoreError("這份備份不能用來還原："
+                               + (newer or "不是本程式的資料庫"))
         os.replace(staging, db_path)
         done = True
     except RestoreError:
