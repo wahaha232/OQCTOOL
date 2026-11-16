@@ -1,4 +1,4 @@
-"""程式碼審查修正的測試(v1.10.1～v1.10.2)：設定深層複製、客戶去重、單一實例鎖、匯出防公式注入。"""
+"""程式碼審查修正的測試(v1.10.1～v1.10.3)：設定深層複製、客戶去重、單一實例鎖、匯出防公式注入、月份欄排序。"""
 import os
 import subprocess
 import sys
@@ -110,3 +110,33 @@ def test_neutralize_counts_only_formula_cells():
     assert helpers.neutralize_excel_formulas(wb) == 1
     assert ws["A1"].data_type == "s" and ws["A1"].value == "=SUM(1,2)"
     assert ws["A3"].value == 3
+
+
+# ---------------------------------------------------------------- v1.10.3 月份欄排序
+def test_records_month_column_sorts_by_date(tmp_path, qapp=None):
+    from datetime import datetime
+    from PySide6.QtCore import Qt
+    from PySide6.QtWidgets import QApplication
+    from src.models.oqc_record import OQCRecord
+    from src.services import sqlite_repository as sq
+    from src.ui.app_context import AppContext
+    from src.ui import records_page as rp
+    QApplication.instance() or QApplication([])
+    db = str(tmp_path / "data" / "t.db")
+    sq.create_database(db)
+    repo = sq.SqliteRecordRepository(db)
+    for i, (m, d) in enumerate([(11, 2), (9, 9), (10, 1), (4, 22), (11, 16)]):
+        repo.add_record(OQCRecord(date=datetime(2026, m, d), month=m, customer="客戶A",
+                                  document_number=f"D-{i}", shipment_type="國內",
+                                  quantity=1, box_count=1))
+    s = sm.SettingsManager(str(tmp_path / "s.json"))
+    s.set("db_file", db)
+    ctx = AppContext(s)
+    ctx.reload()
+    page = rp.RecordsPage(ctx)
+    page.refresh_data()
+    for col in (rp.C_MONTH, rp.C_DATE):
+        page.table.sortItems(col, Qt.AscendingOrder)
+        dates = [page.table.item(i, rp.C_DATE).text() for i in range(page.table.rowCount())]
+        assert dates == ["2026/04/22", "2026/09/09", "2026/10/01",
+                         "2026/11/02", "2026/11/16"], (col, dates)

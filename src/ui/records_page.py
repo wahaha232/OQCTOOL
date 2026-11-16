@@ -69,6 +69,8 @@ RIGHT_COLS = (C_QTY, C_BOX)
 MONO_COLS = (C_DOC,)
 # 數量/箱數欄：顯示維持格式化文字(K/KK、千分位)，排序改用真實數值。
 NUMERIC_SORT_COLS = (C_QTY, C_BOX)
+# 月份/日期欄依實際日期排序(v1.10.3)：月份欄以文字排序時「10」「11」會排在「4」「9」前面。
+DATE_SORT_COLS = (C_MONTH, C_DATE)
 MIN_WIDTHS = {C_MONTH: 56, C_DATE: 96, C_CUSTOMER: 150, C_COMPANY: 64,
               C_DOC: 150, C_SHIP: 76, C_REPORT: 90, C_QTY: 76, C_BOX: 56,
               C_CREATED: 148}
@@ -84,7 +86,7 @@ def _dash(value) -> str:
 
 
 class _NumericSortItem(QTableWidgetItem):
-    """數量/箱數欄專用格子：顯示文字不變，排序比較值改為真實整數。
+    """數字排序格子(數量/箱數/月份/日期)：顯示文字不變，排序比較值改為真實整數。
 
     為什麼需要：數量欄顯示為 K/KK 縮寫(例「1.2K」)、箱數含千分位(例「1,000」)，
     QTableWidgetItem 預設以顯示字串排序，會把「1.2K」排在「999」之前、
@@ -103,6 +105,17 @@ class _NumericSortItem(QTableWidgetItem):
         if isinstance(other, _NumericSortItem):
             return self._sort_value < other._sort_value
         return super().__lt__(other)
+
+
+def _date_sort_value(record) -> int:
+    """月份/日期欄的排序值：有日期用 YYYYMMDD；沒有日期只用月份(排在有日期的前面)。"""
+    d = helpers.record_date(record)
+    if d is not None:
+        return d.year * 10000 + d.month * 100 + d.day
+    try:
+        return int(record.month or 0)
+    except (TypeError, ValueError):
+        return 0
 
 
 def _date_cell(record) -> str:
@@ -415,8 +428,11 @@ class RecordsPage(QWidget):
                      center_columns=CENTER_COLS, right_columns=RIGHT_COLS,
                      tooltips=tips)
             # 數量/箱數改用數值排序(顯示文字、對齊、tooltip 全部沿用原格子)。
-            for c in NUMERIC_SORT_COLS:
-                raw = r.quantity if c == C_QTY else r.box_count
+            for c in NUMERIC_SORT_COLS + DATE_SORT_COLS:
+                if c in DATE_SORT_COLS:
+                    raw = _date_sort_value(r)
+                else:
+                    raw = r.quantity if c == C_QTY else r.box_count
                 old = self.table.item(i, c)
                 if old is None:
                     continue
