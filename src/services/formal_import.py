@@ -58,6 +58,7 @@ class FormalImportOutcome:
     excel_backup_path: str | None = None
     db_backup_path: str | None = None      # 重建前的舊資料庫備份
     failed_db_path: str | None = None      # 不一致時保留的匯入結果
+    report_error: str | None = None        # 核對報告寫入失敗的原因(與 ok 分開判斷)
     import_result: imp.ImportResult | None = None
     verify_result: imp.VerifyResult | None = None
     message: str = ""
@@ -231,7 +232,20 @@ def run_formal_import(xlsx_path: str, sheet_name: str | None, db_path: str, *,
     else:
         out.failed_db_path = _keep_failed(staging, db_dir, db_stem, stamp)
         out.message = "核對不一致，匯入結果未啟用；請查看核對報告。"
-    _write_report(out, xlsx_path, sheet_name, rebuild, state, now)
+    # v1.10.5：報告寫入失敗與「資料庫是否已啟用」分開。先前報告寫入的例外會讓
+    # 整個匯入被當成失敗，畫面還會說資料庫未被修改，與實際已切換不符。
+    try:
+        _write_report(out, xlsx_path, sheet_name, rebuild, state, now)
+    except Exception as exc:
+        log.error("寫入核對報告失敗：%s", exc)
+        out.report_error = str(exc)
+        try:                                   # 寫到一半的報告不保留(避免誤以為完整)
+            if out.report_path and os.path.exists(out.report_path):
+                os.remove(out.report_path)
+        except OSError:
+            pass
+        out.report_path = None
+        out.message += f"（但核對報告未建立：{exc}）"
     report(100, out.message)
     return out
 

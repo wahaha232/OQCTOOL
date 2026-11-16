@@ -231,14 +231,18 @@ def run_verify(root: Path) -> int:
             print("[FAIL] 版本與 CHANGELOG 不同步，請先執行 bump_version.bat")
             return proc.returncode
     else:
-        print("[SKIP] 找不到 tools/bump_version.py")
+        # v1.10.5：必要檢查缺少時不可當成通過。
+        print("[FAIL] 找不到必要的版本檢查 tools/bump_version.py")
+        return 1
 
+    # 必要驗證腳本(全部必須存在且通過；目前沒有可略過的選用檢查)
     checks = [root / "tests" / "_verify_build_contains.py",
               root / "tests" / "_verify_runtime_date_guard.py"]
+    missing = [s.name for s in checks if not s.exists()]
+    if missing:
+        print(f"[FAIL] 找不到必要的驗證腳本：{'、'.join(missing)}")
+        return 1
     for script in checks:
-        if not script.exists():
-            print(f"[SKIP] 找不到 {script.name}")
-            continue
         print(f"\n--- {script.name} ---")
         proc = subprocess.run([sys.executable, "-X", "utf8", str(script), str(exe)],
                               cwd=str(root))

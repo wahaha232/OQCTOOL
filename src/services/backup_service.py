@@ -69,13 +69,11 @@ class BackupService:
         if label:
             stem = f"{stem}_{label}"
         stamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")[:-3]
-        # 確保該秒/毫秒內重複寫入不致互相覆寫：撞名就自動加後綴 .2/.3/...
-        target = os.path.join(self.backup_dir, f"{stem}_{stamp}{ext}")
-        suffix = 2
-        while os.path.exists(target):
-            target = os.path.join(
-                self.backup_dir, f"{stem}_{stamp}_{suffix}{ext}")
-            suffix += 1
+        # 同一毫秒內重複備份：序號只往上加(v1.10.5)。先前只檢查「檔案是否存在」，
+        # 輪替刪掉舊檔後會重用較小的序號，新備份排序反而較舊、剛建立就被刪。
+        seq = self._next_seq(stem, stamp, ext)
+        name = f"{stem}_{stamp}{ext}" if seq == 1 else f"{stem}_{stamp}_{seq}{ext}"
+        target = os.path.join(self.backup_dir, name)
         try:
             self._copy_to(target)
         except Exception as exc:            # pragma: no cover - 依賴環境
@@ -84,7 +82,27 @@ class BackupService:
         log.info("已建立備份: %s", target)
         if self.keep > 0 and not label:     # keep=0：永不刪除，全部保留
             self._prune_old_backups()
+        if not os.path.exists(target):      # 防禦：回傳的路徑一定要存在
+            log.error("備份建立後找不到檔案(可能被輪替刪除)：%s", target)
+            return None
         return target
+
+    def _next_seq(self, stem: str, stamp: str, ext: str) -> int:
+        """同一時間戳的下一個序號(1 = 不加序號)：取資料夾內與本物件記錄的最大值 +1。"""
+        pat = re.compile(rf"^{re.escape(stem)}_{re.escape(stamp)}(?:_(\d+))?{re.escape(ext)}$")
+        used = 0
+        try:
+            for entry in os.scandir(self.backup_dir):
+                m = pat.match(entry.name)
+                if m:
+                    used = max(used, int(m.group(1) or 1))
+        except OSError:
+            pass
+        last = getattr(self, "_last_seq", {})
+        used = max(used, last.get((stem, stamp), 0))
+        seq = used + 1
+        self._last_seq = {(stem, stamp): seq}   # 只需記住最近一個時間戳
+        return seq
 
     def _copy_to(self, target: str) -> None:
         shutil.copy2(self.source_path, target)

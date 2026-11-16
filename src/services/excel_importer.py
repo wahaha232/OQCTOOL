@@ -138,7 +138,9 @@ def build_flags(row: ParsedRow) -> tuple[list[str], str]:
                                ("box_count", rec.box_count, "box")):
         cell = raw.get(key)
         if isinstance(cell, str) and cell.strip():
-            flags.append(f"{prefix}_text" if value else f"{prefix}_unparsed")
+            # v1.10.5：以「是否解析成功」判斷，不用數值真假(文字「0」是有效的 0)。
+            ok = helpers.to_int_number(cell, default=None) is not None
+            flags.append(f"{prefix}_text" if ok else f"{prefix}_unparsed")
     return flags, report_raw
 
 
@@ -163,7 +165,19 @@ def read_excel_rows(xlsx_path: str, sheet_name: str | None) -> tuple[list[Parsed
     svc = ExcelService(xlsx_path, sheet_name=sheet_name)
     try:
         svc.load()
+        # v1.10.5：工作表有內容，卻對不到必要欄位或讀到 0 筆 → 停止，
+        # 避免「0 筆對 0 筆」被判成一致。只有表頭(或全空)的空表仍可匯入成空資料庫。
+        has_data = svc.has_data_below_header()
+        missing = svc.missing_required_columns()
+        if missing and has_data:
+            raise ExcelImportError(
+                f"工作表「{svc.sheet_name}」找不到必要欄位：{'、'.join(missing)}。\n"
+                "請確認選對工作表，且表頭在前 12 列內。")
         rows = svc.iter_parsed_rows(include_deleted=True)
+        if not rows and has_data:
+            raise ExcelImportError(
+                f"工作表「{svc.sheet_name}」讀不到任何資料列，已停止匯入。\n"
+                "請確認選對工作表與表頭位置。")
         return rows, svc.sheet_name
     finally:
         try:

@@ -85,18 +85,54 @@ class ExcelService:
             self.load()
         return list(self.workbook.sheetnames)
 
+    @staticmethod
+    def _match_field(val: str, found: dict | None = None) -> str | None:
+        """表頭文字 → 欄位名稱(與 _locate_columns 共用 FIELD_HEADER_CANDIDATES)。"""
+        for field, cands in FIELD_HEADER_CANDIDATES.items():
+            if found is not None and field in found:
+                continue
+            for cand in cands:
+                if val == cand or val.startswith(cand):
+                    return field
+        return None
+
     def _find_header_row(self):
+        """找表頭列(前 12 列)：須同時對到日期或月份、客戶、公司、單號欄。
+
+        v1.10.5：改用 FIELD_HEADER_CANDIDATES 判斷(先前硬寫「出通單號」，
+        單號欄寫「出貨單號」「單號」時找不到表頭，會讀成 0 筆)。
+        """
         ws = self.worksheet
         if ws is None:
             return 1
         for r in range(1, min(ws.max_row, 12) + 1):
-            rowvals = [str(ws.cell(row=r, column=c).value or "").strip()
-                       for c in range(1, min(ws.max_column, 15) + 1)]
-            joined = "|".join(rowvals)
-            if ("月份" in joined or "日期" in joined) and \
-               ("客戶" in joined and "公司" in joined and "出通單號" in joined):
+            fields = set()
+            for c in range(1, min(ws.max_column, 20) + 1):
+                val = str(ws.cell(row=r, column=c).value or "").strip()
+                if val:
+                    f = self._match_field(val)
+                    if f:
+                        fields.add(f)
+            if fields & {"date", "month"} and \
+                    {"customer", "company", "document_number"} <= fields:
                 return r
         return 1
+
+    def has_data_below_header(self) -> bool:
+        """表頭以下是否還有任何非空白儲存格(用來分辨「空表」與「讀錯欄位」)。"""
+        ws = self.worksheet
+        if ws is None:
+            return False
+        for row in ws.iter_rows(min_row=self.header_row + 1, values_only=True):
+            if any(v is not None and str(v).strip() for v in row):
+                return True
+        return False
+
+    def missing_required_columns(self) -> list[str]:
+        """匯入必要欄位中沒有對應到的(回傳中文表頭名稱)。"""
+        need = {"date": "日期", "customer": "客戶名稱", "company": "公司",
+                "document_number": "出通單號"}
+        return [name for key, name in need.items() if key not in self.column_map]
 
     def _locate_columns(self):
         ws = self.worksheet
@@ -110,13 +146,9 @@ class ExcelService:
             val = str(cell.value).strip()
             if not val:
                 continue
-            for field, cands in FIELD_HEADER_CANDIDATES.items():
-                if field in found:
-                    continue
-                for cand in cands:
-                    if val == cand or val.startswith(cand):
-                        found[field] = c
-                        break
+            field = self._match_field(val, found)
+            if field:
+                found[field] = c
         self.column_map = found
         # 欄位對應屬「正常操作不需要」的診斷細節 → DEBUG，
         # 讓 INFO 只保留 startup / 寫入 / 刪除 / 備份 / 錯誤等真正有用的訊息。

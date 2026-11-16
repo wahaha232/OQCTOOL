@@ -211,6 +211,9 @@ class ImportDialog(QDialog):
             lines.append(f"未啟用的匯入結果：{out.failed_db_path}")
         if out.report_path:
             lines.append(f"核對報告：{out.report_path}")
+        if out.report_error:
+            lines.append(f"⚠ 核對報告未建立：{out.report_error}"
+                         + ("（資料庫已啟用，不影響使用）" if out.ok else ""))
         self.result_box.setPlainText("\n".join(lines))
         self.report_btn.setEnabled(bool(out.report_path))
         if out.ok:
