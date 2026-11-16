@@ -12,7 +12,7 @@ from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QDialog,
                                QDialogButtonBox, QFormLayout, QGroupBox,
                                QHBoxLayout, QLineEdit, QMessageBox,
                                QRadioButton, QLabel)
-from PySide6.QtWidgets import QWidget
+from PySide6.QtWidgets import QPushButton, QWidget
 
 from src.models.oqc_record import OQCRecord
 from src.services import company_detector as cd
@@ -86,16 +86,23 @@ class RecordEditDialog(QDialog):
             "同一客戶名稱 + 同一代號 → 箱數統計只計 1 箱。留空＝不併箱。")
         form.addRow("併箱代號", self.merged_box_edit)
 
-        # 登錄時間(2026/11 修正)：編輯存檔時預設更新為「按下儲存」的當下時間；
-        # 若使用者手動改了這一欄(例：補登舊件)，則改寫入手動輸入的時間。
+        # 登錄時間(v1.12.0 改)：編輯存檔時保留原本的登錄時間(第一次登打的時間)；
+        # 手動改了這一欄、或按「設為現在」，才寫入新的時間。原本沒有登錄時間才補儲存時間。
         self.created_at_edit = QLineEdit()
-        self.created_at_edit.setPlaceholderText("例：2026/10/06 09:41:23（不改＝儲存時間）")
+        self.created_at_edit.setPlaceholderText("例：2026/10/06 09:41:23（空白＝儲存時間）")
         self.created_at_edit.setToolTip(
-            "不修改此欄：存檔時自動更新為「按下儲存」的當下時間。\n"
+            "不修改此欄：保留原本的登錄時間。\n"
             "需要指定時間時可在此手動輸入（格式：2026/10/06 09:41:23），\n"
-            "存檔時將寫入手動輸入的時間。")
-        form.addRow("登錄時間", self.created_at_edit)
-        self.created_at_hint = QLabel("儲存時將自動更新為儲存當下時間")
+            "或按「設為現在」改成目前時間。")
+        ca_row = QHBoxLayout()
+        ca_row.setContentsMargins(0, 0, 0, 0)
+        ca_row.addWidget(self.created_at_edit, 1)
+        self.created_now_btn = QPushButton("設為現在")
+        self.created_now_btn.setToolTip("把登錄時間改成目前的時間")
+        self.created_now_btn.clicked.connect(self._set_created_now)
+        ca_row.addWidget(self.created_now_btn)
+        form.addRow("登錄時間", ca_row)
+        self.created_at_hint = QLabel("儲存時保留原本的登錄時間")
         self.created_at_hint.setObjectName("Hint")
         self.created_at_edit.textChanged.connect(self._on_created_at_changed)
         form.addRow("", self.created_at_hint)
@@ -218,12 +225,21 @@ class RecordEditDialog(QDialog):
                 return None
         return helpers.parse_datetime_string(text)
 
+    def _set_created_now(self):
+        self.created_at_edit.setText(datetime.now().strftime("%Y/%m/%d %H:%M:%S"))
+
+    def _keeps_original_created(self) -> bool:
+        rec = self.record
+        return bool(rec.created_at is not None or (rec.created_at_text or "").strip())
+
     def _on_created_at_changed(self, _text: str = ""):
-        """即時提示存檔時登錄時間會寫入「儲存時間」還是「手動時間」。"""
+        """即時提示存檔時登錄時間會怎麼寫入。"""
         if self._created_at_is_manual():
-            self.created_at_hint.setText("儲存時將使用手動輸入的時間")
+            self.created_at_hint.setText("儲存時將使用這裡輸入的時間")
+        elif self._keeps_original_created() and self.created_at_edit.text().strip():
+            self.created_at_hint.setText("儲存時保留原本的登錄時間")
         else:
-            self.created_at_hint.setText("儲存時將自動更新為儲存當下時間")
+            self.created_at_hint.setText("原本沒有登錄時間，儲存時會填入儲存當下時間")
 
     def _on_ship_changed(self):
         """出口／國內切換：只有「出口」時可選 AIR/BOAT；切到國內清空。"""
@@ -328,22 +344,25 @@ class RecordEditDialog(QDialog):
                          excel_row=self.record.excel_row,
                          record_id=self.record.record_id,
                          legacy_company=self.original_company)
-        # 登錄時間(2026/11 修正)：
-        #   - 使用者手動改過 → 寫入手動時間(解析成 datetime，資料庫存成日期時間)；
-        #     無法解析由 _validate_and_accept 擋下。
-        #   - 未改或留空 → 更新為「按下儲存的當下」。
-        # created_at_text 一律清空，避免 _write_stamp 寫成文字(型別退化)。
-        newrec.created_at_text = ""
+        # 登錄時間(v1.12.0)：
+        #   - 手動改過(或按「設為現在」) → 寫入該時間；無法解析由 _validate_and_accept 擋下。
+        #   - 沒改 → 保留原本的登錄時間與原文(舊資料只有文字時也照原樣保留)。
+        #   - 清空、或原本就沒有 → 填入儲存當下時間。
+        text = self.created_at_edit.text().strip()
         if self._created_at_is_manual():
-            newrec.created_at = self._parse_manual_created_at(
-                self.created_at_edit.text().strip())
+            newrec.created_at_text = ""
+            newrec.created_at = self._parse_manual_created_at(text)
+        elif text and self._keeps_original_created():
+            newrec.created_at = self.record.created_at
+            newrec.created_at_text = self.record.created_at_text or ""
         else:
+            newrec.created_at_text = ""
             newrec.created_at = datetime.now().replace(microsecond=0)
         return newrec
 
     def _validate_and_accept(self):
         newrec = self._collect()
-        if newrec.created_at is None:
+        if newrec.created_at is None and not newrec.created_at_text:
             QMessageBox.warning(
                 self, "登錄時間格式錯誤",
                 f"無法辨識登錄時間「{self.created_at_edit.text().strip()}」。\n"

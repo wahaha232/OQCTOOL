@@ -524,3 +524,55 @@ class SqliteRecordRepository(RecordRepository):
 
         self._run_write(work)
         log.info("軟刪除紀錄 #%d", record_id)
+
+    # ------------------------------------------------------------------ #
+    # 已刪除紀錄(v1.12.0：紀錄管理可查看並還原)
+    # ------------------------------------------------------------------ #
+    def list_deleted_records(self) -> list[OQCRecord]:
+        """已刪除(軟刪除)的紀錄，最近刪除的在前。
+
+        每筆額外帶 `deleted_note`(例 DEL:2026/11/16)與 `deleted_at_text` 屬性供畫面顯示。
+        """
+        conn = self._open()
+        try:
+            rows = conn.execute(
+                "SELECT * FROM records WHERE deleted = 1 "
+                "ORDER BY deleted_at DESC, id DESC").fetchall()
+        finally:
+            conn.close()
+        out = []
+        for r in rows:
+            rec = row_to_record(r)
+            rec.deleted_note = r["deleted_note"] or ""
+            rec.deleted_at_text = r["deleted_at"] or ""
+            out.append(rec)
+        return out
+
+    def restore_record(self, record_id: int, document_number: str | None = None,
+                       *, allow_duplicate: bool = False) -> None:
+        """還原已刪除的紀錄(deleted 改回 0、清除刪除註記)。
+
+        還原後若與其他未刪除紀錄的出通單號重複 → DuplicateDocumentError(可確認後
+        以 allow_duplicate=True 再呼叫)；紀錄不存在、未刪除或單號不符 → RecordNotFoundError。
+        """
+        def work(conn):
+            row = conn.execute(
+                "SELECT document_number, deleted FROM records WHERE id = ?",
+                (record_id,)).fetchone()
+            if row is None or not row["deleted"]:
+                raise RecordNotFoundError(
+                    "找不到這筆已刪除的紀錄(可能已被還原)。\n請重新整理後再試。")
+            if document_number is not None and \
+                    (row["document_number"] or "").strip() != document_number.strip():
+                raise RecordNotFoundError(
+                    "這筆紀錄的出通單號與畫面不同，為避免還原錯誤已中止。\n請重新整理後再試。")
+            if not allow_duplicate:
+                self._check_duplicate(conn, row["document_number"] or "",
+                                      exclude_id=record_id)
+            conn.execute(
+                "UPDATE records SET deleted = 0, deleted_at = NULL, deleted_note = '', "
+                "updated_at = ? WHERE id = ?",
+                (datetime_to_text(datetime.now()), record_id))
+
+        self._run_write(work)
+        log.info("還原已刪除紀錄 #%d", record_id)

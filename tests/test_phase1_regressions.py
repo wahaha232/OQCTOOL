@@ -269,10 +269,15 @@ def _edit_has_time_row(qapp, tmp_path, monkeypatch, manual_text=None):
     return _saved(ctx, "SCO-TIME-1")
 
 
-def test_edit_unchanged_time_updates_to_save_time(qapp, tmp_path, monkeypatch):
-    """2026/11：未手動修改登錄時間 → 存檔時更新為儲存當下時間。"""
+def test_edit_unchanged_time_keeps_original(qapp, tmp_path, monkeypatch):
+    """v1.12.0 改：未手動修改登錄時間 → 保留原本的登錄時間(第一次登打的時間)。"""
     hit = _edit_has_time_row(qapp, tmp_path, monkeypatch)
-    assert isinstance(hit.created_at, datetime)
+    assert hit.created_at == datetime(2020, 1, 2, 3, 4, 5)
+
+
+def test_edit_cleared_time_uses_save_time(qapp, tmp_path, monkeypatch):
+    """清空登錄時間欄 → 存檔時填入儲存當下時間。"""
+    hit = _edit_has_time_row(qapp, tmp_path, monkeypatch, manual_text="")
     delta = abs((datetime.now() - hit.created_at).total_seconds())
     assert delta < 120, f"登錄時間應為儲存時間，實際 {hit.created_at}"
 

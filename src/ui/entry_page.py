@@ -216,6 +216,13 @@ class EntryPage(QWidget):
         self.company_display = QLineEdit()
         self.company_display.setReadOnly(True)
         self.company_display.setPlaceholderText("尚未判別")
+        # v1.12.0：單號沒有英文前綴、需要自己指定公司時，點欄位就跳出公司清單可直接選
+        # (仍可打字；清單與公司判別規則同一來源)。
+        self._company_completer = QCompleter(list(cd.COMPANIES_DISPLAY), self)
+        self._company_completer.setCompletionMode(QCompleter.UnfilteredPopupCompletion)
+        self._company_completer.setCaseSensitivity(Qt.CaseInsensitive)
+        self.company_display.setCompleter(self._company_completer)
+        self.company_display.installEventFilter(self)
         grid.addWidget(self.company_display, 3, 1)
         self.company_status = QLabel("請先輸入出通單號。")
         self.company_status.setWordWrap(True)
@@ -434,7 +441,7 @@ class EntryPage(QWidget):
             # (例: 220-26T4Axxxx → 力禾)。仍僅限公司清單內。
             self._set_company_state(
                 result.company,
-                f"無英文字前綴 → 預設 {result.company}，如有其他公司請直接修改本欄後儲存",
+                f"無英文字前綴 → 預設 {result.company}，如有其他公司請點本欄從清單選擇",
                 warn=False, editable=True)
         elif result.status == "unknown":
             self._set_company_state(
@@ -443,6 +450,22 @@ class EntryPage(QWidget):
         else:
             self._set_company_state("", "請先輸入出通單號。", warn=False)
 
+    def eventFilter(self, obj, event):                # noqa: N802
+        """公司欄可編輯時，點一下或按 ↓ 就顯示公司清單。"""
+        from PySide6.QtCore import QEvent
+        if obj is getattr(self, "company_display", None) and not obj.isReadOnly():
+            t = event.type()
+            if t == QEvent.MouseButtonRelease or (
+                    t == QEvent.KeyPress and event.key() == Qt.Key_Down):
+                self.show_company_choices()
+        return super().eventFilter(obj, event)
+
+    def show_company_choices(self) -> None:
+        if self.company_display.isReadOnly():
+            return
+        self._company_completer.setCompletionPrefix("")
+        self._company_completer.complete()
+
     def _set_company_state(self, company, status_text, warn: bool, editable: bool = False):
         self.company_display.setReadOnly(not editable)
         self.company_display.setText(company or "")
@@ -450,6 +473,19 @@ class EntryPage(QWidget):
         color = "#C62828" if warn else "#2E7D32"
         self.company_status.setStyleSheet(f"color:{color};")
         self.company_status.setText(status_text)
+
+    def has_unsaved_input(self) -> bool:
+        """是否有還沒存檔的登打內容(v1.12.0：關閉視窗前提醒用)。
+
+        出通單號、數量、箱數、併箱任一有填就算；客戶名稱在「存檔後保留客戶」
+        勾選時是刻意保留的，不算。
+        """
+        if self.doc_edit.text().strip() or self.merged_box_edit.text().strip():
+            return True
+        if self.quantity_edit.value() or self.box_edit.value():
+            return True
+        return bool(self.customer_combo.currentText().strip()
+                    and not self.keep_fields_chk.isChecked())
 
     def clear_form(self):
         # 清空表單＝結束這一筆登打：取消待顯示提醒並重置提醒狀態。

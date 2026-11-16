@@ -108,6 +108,12 @@ class SettingsPage(QWidget):
         icons.set_icon(self.open_backup_btn, "folder")
         self.open_backup_btn.clicked.connect(self.open_backup_folder)
         bk_row.addWidget(self.open_backup_btn)
+        self.restore_btn = QPushButton("從備份還原…")
+        icons.set_icon(self.restore_btn, "refresh")
+        self.restore_btn.setToolTip(
+            "列出資料庫的備份，選一份還原；還原前會先另存目前的資料庫。")
+        self.restore_btn.clicked.connect(lambda: self.open_restore_dialog())
+        bk_row.addWidget(self.restore_btn)
         bk_row.addStretch(1)
         form.addRow("備份", bk_row)
 
@@ -415,6 +421,15 @@ class SettingsPage(QWidget):
         if notify:
             QMessageBox.information(self, "完成", f"✓ 已備份資料庫：\n{path}")
         return path
+
+    def open_restore_dialog(self):
+        """從備份還原(v1.12.0)；還原成功後重新讀取並更新所有頁面。"""
+        from src.ui.restore_dialog import RestoreDialog
+        dlg = RestoreDialog(self.context.db_path, self)
+        dlg.exec()
+        if dlg.restored:
+            self.reload_all()
+        return dlg
 
     def backup_folder(self) -> str:
         base = os.path.dirname(os.path.abspath(self.context.db_path))

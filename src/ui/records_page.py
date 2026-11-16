@@ -31,7 +31,8 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QDateEdit, QDialog,
 from src.ui import icons
 from src.services import company_detector as cd
 from src.services import excel_exporter
-from src.services.record_repository import (RecordConflictError,
+from src.services.record_repository import (DuplicateDocumentError,
+                                            RecordConflictError,
                                             StorageLockedError)
 from src.ui.app_context import AppContext
 from src.ui.widgets import autosize, fill_row, setup_table
@@ -79,6 +80,16 @@ MIN_WIDTHS = {C_MONTH: 56, C_DATE: 96, C_CUSTOMER: 150, C_COMPANY: 64,
 
 # 空白內容一律顯示為破折號(整表一致；P0-8)
 EMPTY_DASH = "—"
+
+
+def _month_cell(record) -> str:
+    """月份欄顯示(v1.12.0)：有日期就顯示日期的月份。
+
+    舊 Excel 的月份欄多半只在每月第一列填寫，匯入時沿用上一列，造成例如
+    5～8 月的紀錄顯示 4。只改顯示，資料庫內的月份欄位保持原值。
+    """
+    d = helpers.record_date(record)
+    return str(d.month) if d is not None else _dash(record.month or "")
 
 
 def _dash(value) -> str:
@@ -206,6 +217,12 @@ class RecordsPage(QWidget):
         self.clear_btn.clicked.connect(self.clear_filters)
         f2.addWidget(self.clear_btn)
         f2.addStretch(1)
+        # v1.12.0：查看已刪除的紀錄並可還原(誤刪時救回)
+        self.show_deleted_chk = QCheckBox("只看已刪除")
+        self.show_deleted_chk.setToolTip(
+            "勾選後列出已刪除的紀錄(最近刪除的在前)，可選一筆按「還原紀錄」救回。")
+        self.show_deleted_chk.toggled.connect(self._on_show_deleted_toggled)
+        f2.addWidget(self.show_deleted_chk)
         self.count_lbl = QLabel("")
         self.count_lbl.setObjectName("CountBadge")
         f2.addWidget(self.count_lbl)
@@ -243,6 +260,12 @@ class RecordsPage(QWidget):
         icons.set_icon(self.delete_btn, "delete", role="danger")
         self.delete_btn.clicked.connect(self.delete_selected)
         btn.addWidget(self.delete_btn)
+        self.restore_btn = QPushButton("還原紀錄")
+        icons.set_icon(self.restore_btn, "refresh")
+        self.restore_btn.setToolTip("把選取的已刪除紀錄還原，重新出現在列表與統計中。")
+        self.restore_btn.clicked.connect(self.restore_selected)
+        self.restore_btn.setVisible(False)
+        btn.addWidget(self.restore_btn)
         export_btn = QPushButton("匯出 Excel")
         icons.set_icon(export_btn, "export")
         export_btn.setToolTip(
@@ -311,9 +334,10 @@ class RecordsPage(QWidget):
         if not hasattr(self, "count_lbl"):
             return
         n = len(self._rows)
-        total = len(self.context.current_records or [])
-        self.count_lbl.setText(f"符合 {n} 筆" + (f"（共 {total} 筆）"
-                                                 if n != total else ""))
+        total = len(self._source_records())
+        prefix = "已刪除：" if self.showing_deleted() else ""
+        self.count_lbl.setText(f"{prefix}符合 {n} 筆" + (f"（共 {total} 筆）"
+                                                         if n != total else ""))
 
     def refresh_data(self):
         """以 `context.current_records` 重繪(不重讀資料庫)。
@@ -323,7 +347,79 @@ class RecordsPage(QWidget):
         即為最新資料。需要主動重新讀取請用 `reload_data()`(F5／「重新讀取」按鈕)。
         資料庫尚未建立時 current_records 為空，表格顯示 0 筆。
         """
+        if self.showing_deleted():
+            self._load_deleted()
         self.apply_filter()
+
+    # ---- 已刪除紀錄(v1.12.0) ----
+    def showing_deleted(self) -> bool:
+        return hasattr(self, "show_deleted_chk") and self.show_deleted_chk.isChecked()
+
+    def _source_records(self) -> list:
+        if self.showing_deleted():
+            return getattr(self, "_deleted_records", [])
+        return self.context.current_records or []
+
+    def _load_deleted(self) -> None:
+        self._deleted_records = []
+        if not self.context.has_database():
+            return
+        try:
+            self._deleted_records = self.context.make_repository().list_deleted_records()
+        except Exception as exc:
+            log.error("讀取已刪除紀錄失敗: %s", exc)
+            QMessageBox.warning(self, "讀取失敗", f"讀取已刪除紀錄失敗：{exc}")
+
+    def _on_show_deleted_toggled(self, checked: bool) -> None:
+        if checked:
+            self._load_deleted()
+        self.delete_btn.setVisible(not checked)
+        self.edit_btn.setEnabled(not checked)
+        self.export_btn.setEnabled(not checked)
+        self.restore_btn.setVisible(checked)
+        self.apply_filter()
+
+    def restore_selected(self):
+        rec = self._selected_record()
+        if rec is None or not self.showing_deleted():
+            return
+        note = getattr(rec, "deleted_note", "")
+        answer = QMessageBox.question(
+            self, "確認還原",
+            f"確定要還原以下紀錄？\n出通單號：{rec.document_number}\n"
+            f"客戶：{rec.customer}　日期：{rec.display_date}"
+            + (f"\n刪除註記：{note}" if note else "")
+            + "\n\n還原後會重新出現在列表與統計中。",
+            QMessageBox.Yes | QMessageBox.No)
+        if answer != QMessageBox.Yes:
+            return
+        repo = self.context.make_repository()
+        try:
+            try:
+                repo.restore_record(rec.record_id, rec.document_number)
+            except DuplicateDocumentError:
+                again = QMessageBox.question(
+                    self, "出通單號重複",
+                    f"出通單號「{rec.document_number}」已有其他未刪除的紀錄。\n"
+                    "仍要還原嗎？(會有兩筆相同單號)",
+                    QMessageBox.Yes | QMessageBox.No)
+                if again != QMessageBox.Yes:
+                    return
+                repo.restore_record(rec.record_id, rec.document_number,
+                                    allow_duplicate=True)
+        except StorageLockedError as exc:
+            QMessageBox.warning(self, "無法還原", str(exc))
+            return
+        except RecordConflictError as exc:
+            QMessageBox.warning(self, exc.title, str(exc))
+        except Exception as exc:
+            log.error("還原失敗: %s", exc)
+            QMessageBox.critical(self, "還原錯誤", str(exc))
+            return
+        self.context.reload()
+        self._load_deleted()
+        self.apply_filter()
+        self._refresh_other_pages()
 
     def reload_data(self):
         """強制重新讀取資料庫後重繪，並更新 `context.current_records`。
@@ -342,6 +438,8 @@ class RecordsPage(QWidget):
             log.error("紀錄讀取失敗: %s", exc)
             QMessageBox.warning(self, "讀取失敗", f"讀取資料庫失敗：{exc}")
             return
+        if self.showing_deleted():
+            self._load_deleted()
         self.apply_filter()
 
     def _filtered_records(self):
@@ -355,7 +453,7 @@ class RecordsPage(QWidget):
         if d_from and d_to and d_from > d_to:
             d_from, d_to = d_to, d_from
         out = []
-        for r in ctx.current_records:
+        for r in self._source_records():
             if comp != "全部" and r.company != comp:
                 continue
             if ship != "全部" and _ship_key(r.shipment_type) != ship:
@@ -405,7 +503,7 @@ class RecordsPage(QWidget):
             # 日期欄另標示「年份異常」列，讓首頁與本頁筆數差異可被解釋(2026/09 修正)。
             ship_text = (f"{r.shipment_type} {r.transport}".strip()
                          if r.shipment_type else (r.transport or ""))
-            vals = [_dash(r.month), _date_cell(r),
+            vals = [_month_cell(r), _date_cell(r),
                     _dash(r.customer), _dash(r.company), _dash(r.document_number),
                     _dash(ship_text), _dash(r.report_type),
                     _dash(helpers.format_qty(r.quantity, blank_zero=True)),
@@ -426,6 +524,8 @@ class RecordsPage(QWidget):
                 tips[C_CUSTOMER] = r.customer        # 長客戶名被截斷時可看全貌
             if r.document_number:
                 tips[C_DOC] = r.document_number
+            if getattr(r, "deleted_note", ""):
+                tips[C_DOC] = (tips.get(C_DOC, "") + f"\n刪除註記：{r.deleted_note}").strip()
             fill_row(self.table, i, vals, mono_columns=MONO_COLS,
                      center_columns=CENTER_COLS, right_columns=RIGHT_COLS,
                      tooltips=tips)
@@ -479,6 +579,8 @@ class RecordsPage(QWidget):
         return None
 
     def edit_selected(self):
+        if self.showing_deleted():          # 已刪除的紀錄不能編輯，要先還原
+            return
         rec = self._selected_record()
         if rec is None:
             return

@@ -216,7 +216,7 @@ class MainWindow(QMainWindow):
         act_open = QAction("開啟主視窗", self)
         act_open.triggered.connect(self._restore_from_tray)
         act_quit = QAction("離開", self)
-        act_quit.triggered.connect(lambda: QApplication.instance().quit())
+        act_quit.triggered.connect(self.request_quit)
         menu.addAction(act_open)
         menu.addSeparator()
         menu.addAction(act_quit)
@@ -250,6 +250,39 @@ class MainWindow(QMainWindow):
             self.showNormal()
         self.raise_()
         self.activateWindow()
+
+    # ------------------------------------------------------------------ #
+    # 關閉前提醒(v1.12.0)：快速登打有未存內容時先確認，避免直接消失
+    # ------------------------------------------------------------------ #
+    def confirm_discard_unsaved(self) -> bool:
+        """沒有未存內容、或使用者選擇放棄 → True；選擇返回 → False(並切到登打頁)。"""
+        entry = getattr(self, "entry", None)
+        if entry is None or not entry.has_unsaved_input():
+            return True
+        if not self.isVisible() or self.isMinimized():
+            self._restore_from_tray()
+        self.switch_page(self.pages.index(entry))
+        from PySide6.QtWidgets import QMessageBox
+        box = QMessageBox(QMessageBox.Warning, "還有資料沒存檔",
+                          "快速登打還有尚未存檔的內容。\n確定要關閉程式嗎？(未存的內容會消失)",
+                          parent=self)
+        back = box.addButton("返回登打", QMessageBox.RejectRole)
+        box.addButton("放棄並關閉", QMessageBox.DestructiveRole)
+        box.setDefaultButton(back)
+        box.exec()
+        return box.clickedButton() is not back
+
+    def request_quit(self):
+        """系統匣「離開」：與按視窗關閉相同，先檢查未存內容。"""
+        if self.confirm_discard_unsaved():
+            self._quit_confirmed = True
+            QApplication.instance().quit()
+
+    def closeEvent(self, event):                      # noqa: N802
+        if getattr(self, "_quit_confirmed", False) or self.confirm_discard_unsaved():
+            event.accept()
+        else:
+            event.ignore()
 
     def changeEvent(self, event):
         # 縮小到系統匣：最小化時把視窗隱藏，改由工具列圖示雙擊還原
