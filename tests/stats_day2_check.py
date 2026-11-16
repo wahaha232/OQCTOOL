@@ -202,9 +202,13 @@ def main():
                                  "transport_none", "paper", "elec", "both",
                                  "report_none"))
                 check(f"{tag} 總覽卡片完整", not bad, f"→ {bad}")
+            elif name == "圖表":                     # v1.11.0 新增的圖表分頁
+                check(f"{tag} 月趨勢圖可見", page.chart_trend.isVisible()
+                      and page.chart_trend.width() > 300 and page.chart_trend.height() >= 240,
+                      f"→ {page.chart_trend.width()}x{page.chart_trend.height()}")
             else:
-                table = {1: page.customer_table, 2: page.company_table,
-                         3: page.trend_table}[i]
+                table = {"客戶": page.customer_table, "公司": page.company_table,
+                         "月趨勢": page.trend_table}[name]
                 vis = table.viewport().height() // 24
                 check(f"{tag} {name}表可見 ≥ 6 列", vis >= 6,
                       f"→ 約 {vis} 列（表格高 {table.height()}px）")

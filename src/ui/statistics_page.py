@@ -32,8 +32,8 @@ from datetime import date
 from PySide6.QtCore import QDate, Qt
 from PySide6.QtWidgets import (QButtonGroup, QComboBox, QFileDialog, QFrame,
                                QGridLayout, QHBoxLayout, QLabel, QMessageBox,
-                               QPushButton, QTableWidget, QTableWidgetItem,
-                               QTabWidget, QVBoxLayout, QWidget)
+                               QPushButton, QScrollArea, QTableWidget,
+                               QTableWidgetItem, QTabWidget, QVBoxLayout, QWidget)
 
 from src.ui import icons
 from src.services import statistics_exporter
@@ -44,6 +44,7 @@ from src.services.statistics_service import (DEFAULT_PERIOD, PERIOD_CUSTOM,
                                              previous_period, resolve_period)
 from src.ui.app_context import AppContext
 from src.ui.widgets import SafeDateEdit, autosize, setup_table
+from src.ui.widgets.charts import DonutChart, HBarChart, StackedBarChart
 from src.utils import helpers
 from src.utils.logger import get_logger
 
@@ -52,6 +53,9 @@ log = get_logger("statistics")
 SETTINGS_KEY = "stats_period"
 TOP_CUSTOMERS = 12
 SUMMARY_HEADERS = ["件數", "出口", "國內", "箱數", "數量"]
+# 圖表分頁(v1.11.0)：指標 → 統計列的欄位位置(名稱, 件數, 出口, 國內, 箱數, 數量)
+CHART_METRICS = [("件數", "count"), ("箱數", "box"), ("數量", "qty")]
+CHART_TOP_CUSTOMERS = 10
 
 
 def _card(title: str, grid: QGridLayout, col: int, row: int = 0,
@@ -229,6 +233,7 @@ class StatisticsPage(QWidget):
 
         self.tabs = QTabWidget()
         self.tabs.addTab(self._make_overview_tab(), "總覽")
+        self.tabs.addTab(self._make_chart_tab(), "圖表")
         self.tabs.addTab(self._make_customer_tab(), "客戶")
         self.tabs.addTab(self._make_company_tab(), "公司")
         self.tabs.addTab(self._make_trend_tab(), "月趨勢")
@@ -331,6 +336,107 @@ class StatisticsPage(QWidget):
             self.cards[k] = val
             self.card_frames[k] = fr
         return w
+
+    def _make_chart_tab(self) -> QWidget:
+        """圖表分頁(v1.11.0)：月趨勢、比例圓環、客戶前 10 名、公司別。
+
+        數字全部取自同一份 StatsSnapshot，與表格、匯出 Excel 一致。
+        """
+        outer = QWidget()
+        ov = QVBoxLayout(outer)
+        ov.setContentsMargins(8, 8, 8, 0)
+        head = QHBoxLayout()
+        self.chart_caption = QLabel("")
+        self.chart_caption.setObjectName("Hint")
+        head.addWidget(self.chart_caption)
+        head.addStretch(1)
+        head.addWidget(QLabel("長條圖顯示:"))
+        self.chart_metric = QComboBox()
+        for text, key in CHART_METRICS:
+            self.chart_metric.addItem(text, key)
+        self.chart_metric.setToolTip("切換月趨勢、客戶、公司長條圖的數字(圓環圖固定為件數)")
+        self.chart_metric.currentIndexChanged.connect(lambda _i: self._fill_charts())
+        head.addWidget(self.chart_metric)
+        ov.addLayout(head)
+
+        body = QWidget()
+        v = QVBoxLayout(body)
+        v.setContentsMargins(0, 0, 4, 8)
+        v.setSpacing(10)
+        self.chart_trend = StackedBarChart("月趨勢")
+        self.chart_trend.setMinimumHeight(260)
+        v.addWidget(self.chart_trend)
+        donuts = QHBoxLayout()
+        donuts.setSpacing(10)
+        self.chart_ship = DonutChart("出口／國內(件)")
+        self.chart_report = DonutChart("報告類型(件)")
+        self.chart_transport = DonutChart("出口運送方式(件)")
+        for ch in (self.chart_ship, self.chart_report, self.chart_transport):
+            donuts.addWidget(ch, 1)
+        v.addLayout(donuts)
+        bottom = QHBoxLayout()
+        bottom.setSpacing(10)
+        self.chart_customers = HBarChart(f"客戶前 {CHART_TOP_CUSTOMERS} 名")
+        self.chart_customers.setMinimumHeight(330)
+        self.chart_companies = StackedBarChart("公司別")
+        self.chart_companies.setMinimumHeight(330)
+        bottom.addWidget(self.chart_customers, 3)
+        bottom.addWidget(self.chart_companies, 2)
+        v.addLayout(bottom)
+
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.NoFrame)
+        scroll.setWidget(body)
+        ov.addWidget(scroll, 1)
+        return outer
+
+    @staticmethod
+    def _chart_series(rows, metric: str):
+        """統計列 → 長條圖系列。件數依出口／國內堆疊(有未填出貨別時另列「未填」)。"""
+        if metric == "count":
+            exp = [r[2] for r in rows]
+            dom = [r[3] for r in rows]
+            none = [max(0, r[1] - r[2] - r[3]) for r in rows]
+            series = [("出口", "export", exp), ("國內", "domestic", dom)]
+            if any(none):
+                series.append(("未填出貨別", "none", none))
+            return series
+        idx = 4 if metric == "box" else 5
+        return [("箱數" if metric == "box" else "數量", "single", [r[idx] for r in rows])]
+
+    def _fill_charts(self):
+        snap = getattr(self, "last_snapshot", None)
+        if snap is None or not hasattr(self, "chart_trend"):
+            return
+        metric = self.chart_metric.currentData() or "count"
+        mname = self.chart_metric.currentText()
+        idx = {"count": 1, "box": 4, "qty": 5}[metric]
+        self.chart_caption.setText(f"期間：{snap.period_text}　滑鼠移到圖上可看明細")
+        self.chart_trend.set_title(f"月趨勢－{mname}")
+        self.chart_trend.set_data([r[0] for r in snap.trend],
+                                  self._chart_series(snap.trend, metric), metric)
+        self.chart_ship.set_data([("出口", snap.export_count, "export"),
+                                  ("國內", snap.domestic_count, "domestic"),
+                                  ("未填", snap.completeness.get("ship", 0), "none")])
+        rp = snap.report_types
+        self.chart_report.set_data([("紙本", rp.get("紙本", 0), "paper"),
+                                    ("電子", rp.get("電子", 0), "electronic"),
+                                    ("紙本＋電子", rp.get("紙本＋電子", 0), "both"),
+                                    ("未填", rp.get("未填", 0), "none")])
+        tr = snap.transport
+        self.chart_transport.set_data([("AIR", tr["AIR"]["count"], "air"),
+                                       ("BOAT", tr["BOAT"]["count"], "boat"),
+                                       ("未填", tr.get("未填", 0), "none")])
+        top = sorted(snap.customers, key=lambda r: (-r[idx], r[0]))[:CHART_TOP_CUSTOMERS]
+        top = [r for r in top if r[idx] > 0]
+        self.chart_customers.set_title(f"客戶前 {CHART_TOP_CUSTOMERS} 名－{mname}")
+        self.chart_customers.set_data([r[0] for r in top],
+                                      self._chart_series(top, metric), metric)
+        comps = sorted(snap.companies, key=lambda r: (-r[idx], r[0]))
+        self.chart_companies.set_title(f"公司別－{mname}")
+        self.chart_companies.set_data([r[0] for r in comps],
+                                      self._chart_series(comps, metric), metric)
 
     def _make_customer_tab(self) -> QWidget:
         w = QWidget()
@@ -568,6 +674,7 @@ class StatisticsPage(QWidget):
             self.trend_rule.setText(
                 "所選期間少於 2 個月，改顯示最近 12 個月（整月計算）。")
         self._fill(self.trend_table, snap.trend, sortable=False)
+        self._fill_charts()
 
     # ------------------------------------------------------------------ #
     # 匯出統計 Excel(第 3 天)

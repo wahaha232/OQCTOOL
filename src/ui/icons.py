@@ -50,6 +50,11 @@ def set_dark(dark: bool) -> None:
     _state["dark"] = bool(dark)
 
 
+def is_dark() -> bool:
+    """目前是否為深色主題(由 theme.apply_theme 設定)；圖表等自繪元件配色用。"""
+    return _state["dark"]
+
+
 def color_for(role: str) -> str:
     light, dark = ROLE_COLORS.get(role, ROLE_COLORS["text"])
     return dark if _state["dark"] else light
