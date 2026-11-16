@@ -4,7 +4,7 @@ Excel → SQLite 匯入(2026/11，DB 遷移第 2 天)
 讀取 Excel(沿用 ExcelService.iter_parsed_rows 的解析規則，與畫面讀到的完全一致)，
 寫入指定的 SQLite 檔。只讀 Excel，不會修改來源檔。
 
-處理原則(依 docs/DB遷移進度.md「使用者決定」)：
+處理原則(2026/11 DB 遷移時的使用者決定；原文件 docs/DB遷移進度.md 已移除，可從 git 歷史查看)：
   - 全部匯入、不丟棄任何一筆；異常寫入 import_flags(逗號分隔代碼)。
   - 重複單號：全部保留，標記 duplicate_doc(未刪除之間重複)／
     duplicate_doc_with_deleted(只有算入已刪除列才重複)。
