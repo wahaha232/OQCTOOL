@@ -88,8 +88,8 @@ def _month_cell(record) -> str:
     舊 Excel 的月份欄多半只在每月第一列填寫，匯入時沿用上一列，造成例如
     5～8 月的紀錄顯示 4。只改顯示，資料庫內的月份欄位保持原值。
     """
-    d = helpers.record_date(record)
-    return str(d.month) if d is not None else _dash(record.month or "")
+    m = helpers.display_month(record)
+    return str(m) if m else _dash("")
 
 
 def _dash(value) -> str:

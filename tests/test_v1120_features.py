@@ -175,3 +175,54 @@ def test_records_month_cell_follows_date():
     assert _month_cell(OQCRecord(month=4, date=datetime(2026, 6, 3))) == "6"
     assert _month_cell(OQCRecord(month=4, date=None)) == "4"
     assert _month_cell(OQCRecord(month=0, date=None)) == "—"
+
+
+# ---------------------------------------------------------------- v1.12.1
+def test_display_month_and_export_follow_date(tmp_path):
+    from src.services import excel_exporter as ex
+    from src.utils import helpers
+    from src.models.oqc_record import OQCRecord
+    assert helpers.display_month(OQCRecord(month=4, date=datetime(2026, 8, 1))) == 8
+    assert helpers.display_month(OQCRecord(month=4, date=None)) == 4
+    assert helpers.display_month(OQCRecord(month=0, date=None)) is None
+    row = ex.ExportRow(OQCRecord(month=4, date=datetime(2026, 8, 1), customer="客戶A",
+                                 document_number="SCO-1"))
+    assert ex.row_values(row, False)[0] == 8
+
+
+def test_foreign_sqlite_with_version_is_rejected(tmp_path):
+    import sqlite3
+    from src.services import db_restore
+    from src.services import sqlite_repository as sq
+    from src.services.storage_errors import StorageReadError
+    db = str(tmp_path / "other.db")
+    c = sqlite3.connect(db)
+    c.execute("CREATE TABLE things(x)")
+    c.execute("PRAGMA user_version = 1")                    # 版本號剛好也是 1
+    c.commit()
+    c.close()
+    with pytest.raises(StorageReadError, match="不是本程式的資料庫"):
+        sq.SqliteRecordRepository(db).list_records()
+    ok, problem, _a, _d = db_restore._inspect(db)
+    assert not ok and problem == "不是本程式的資料庫"
+
+
+def test_restore_refuses_when_side_files_exist(tmp_path):
+    from src.services import db_restore
+    ctx = make_context(tmp_path, [sample_record(0)])
+    good = ctx.make_backup_service().create_backup()
+    before = open(ctx.db_path, "rb").read()
+    open(ctx.db_path + "-shm", "wb").close()               # 有其他程式開著(WAL 共用記憶體檔)
+    with pytest.raises(db_restore.RestoreError, match="正在被使用"):
+        db_restore.restore_from_backup(ctx.db_path, good)
+    assert open(ctx.db_path, "rb").read() == before
+    os.remove(ctx.db_path + "-shm")
+
+
+def test_close_flag_is_reset(qapp, tmp_path):
+    from PySide6.QtGui import QCloseEvent
+    from src.ui.main_window import MainWindow
+    win = MainWindow(make_context(tmp_path, []))
+    win._quit_confirmed = True
+    win.closeEvent(QCloseEvent())
+    assert win._quit_confirmed is False

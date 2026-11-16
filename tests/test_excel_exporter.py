@@ -37,7 +37,8 @@ def test_types_and_blanks(tmp_path):
     assert isinstance(first[11], datetime)
     # 手動原文可解析 → 存成真正的日期時間
     assert second[11] == datetime(2026, 10, 6, 9, 41, 23)
-    assert second[0] is None and second[6] is None
+    # v1.12.1：月份欄空白但有日期 → 匯出日期的月份(與紀錄管理畫面一致)
+    assert second[0] == 9 and second[6] is None
     assert second[7] is None and second[8] is None
     assert ws.freeze_panes == "A2"
     assert ws.cell(row=2, column=2).number_format == ex.DATE_FORMAT

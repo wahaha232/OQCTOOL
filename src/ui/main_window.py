@@ -279,7 +279,9 @@ class MainWindow(QMainWindow):
             QApplication.instance().quit()
 
     def closeEvent(self, event):                      # noqa: N802
-        if getattr(self, "_quit_confirmed", False) or self.confirm_discard_unsaved():
+        confirmed = getattr(self, "_quit_confirmed", False)
+        self._quit_confirmed = False            # 用過即重置，避免殘留到下一次關閉
+        if confirmed or self.confirm_discard_unsaved():
             event.accept()
         else:
             event.ignore()

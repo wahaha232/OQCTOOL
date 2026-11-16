@@ -21,6 +21,7 @@ from datetime import datetime
 from pathlib import Path
 
 from src.services.backup_service import SqliteBackupService
+from src.services.sqlite_repository import has_records_table
 from src.services.storage_errors import StorageError
 from src.utils.logger import get_logger
 
@@ -66,7 +67,8 @@ def _inspect(path: str) -> tuple[bool, str, int | None, int | None]:
     except sqlite3.Error as exc:
         return False, f"無法開啟：{exc}", None, None
     try:
-        if conn.execute("PRAGMA user_version").fetchone()[0] == 0:
+        if (conn.execute("PRAGMA user_version").fetchone()[0] == 0
+                or not has_records_table(conn)):
             return False, "不是本程式的資料庫", None, None
         check = conn.execute("PRAGMA quick_check").fetchone()[0]
         if str(check).lower() != "ok":
@@ -112,9 +114,12 @@ def restore_from_backup(db_path: str, backup_path: str) -> str:
     ok, problem, _a, _d = _inspect(backup_path)
     if not ok:
         raise RestoreError(f"這份備份不能用來還原：{problem}")
-    for suffix in ("-journal", "-wal"):
-        if os.path.exists(db_path + suffix):
-            raise RestoreError("資料庫正在被使用(有未完成的寫入暫存檔)，請稍後再試。")
+    # v1.12.1：與正式匯入相同的檢查(-journal/-wal/-shm 暫存檔、試著獨佔鎖定一次)
+    from src.services.formal_import import _ensure_replaceable
+    try:
+        _ensure_replaceable(db_path)
+    except StorageError as exc:
+        raise RestoreError(f"資料庫正在被使用，請稍後再試：{exc}") from exc
 
     # 1. 先備份目前的資料庫(壞掉的檔案也照原樣複製一份，留作紀錄)
     before = None

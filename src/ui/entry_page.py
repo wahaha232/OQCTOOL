@@ -386,11 +386,9 @@ class EntryPage(QWidget):
 
     # ---------- 客戶下拉(模糊) ----------
     def _available_customers(self):
-        seen = []
-        for r in self.context.current_records:
-            if r.customer and r.customer not in seen:
-                seen.append(r.customer)
-        return seen
+        # 依首次出現順序去重(dict 查找為常數時間；先前用 list 逐一比對)。
+        return list(dict.fromkeys(r.customer for r in self.context.current_records
+                                  if r.customer))
 
     def _update_customer_suggestions(self):
         """更新自動補全清單與(可含 arrow)下拉上半部，但『不』碰使用者已輸入/貼上的文字。"""

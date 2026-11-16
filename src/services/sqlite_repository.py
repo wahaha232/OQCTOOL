@@ -222,6 +222,12 @@ def connect(path: str) -> sqlite3.Connection:
     return conn
 
 
+def has_records_table(conn: sqlite3.Connection) -> bool:
+    """是否有本程式的 records 資料表(用來辨識「不是本程式的資料庫」)。"""
+    return conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' "
+                        "AND name = 'records'").fetchone() is not None
+
+
 def ensure_schema(conn: sqlite3.Connection) -> None:
     """依 user_version 建立或升級資料表；版本比程式新時拒絕使用。"""
     version = conn.execute("PRAGMA user_version").fetchone()[0]
@@ -298,7 +304,9 @@ class SqliteRecordRepository(RecordRepository):
                 raise _locked_error(self.db_path) from exc
             raise StorageReadError(f"無法開啟資料庫：{exc}") from exc
         try:
-            if conn.execute("PRAGMA user_version").fetchone()[0] == 0:
+            # v1.12.1：版本號之外也要有 records 資料表(別的軟體的 SQLite 檔版本號可能也是 1)
+            if (conn.execute("PRAGMA user_version").fetchone()[0] == 0
+                    or not has_records_table(conn)):
                 raise StorageReadError(
                     f"這個檔案不是本程式的資料庫(或結構已損壞)：{self.db_path}")
             ensure_schema(conn)

@@ -72,10 +72,15 @@ def _created_cell(rec: OQCRecord):
     return text or None
 
 
+def export_month(rec: OQCRecord) -> int | None:
+    """匯出的月份與紀錄管理畫面一致(依日期；v1.12.1)。"""
+    return helpers.display_month(rec)
+
+
 def row_values(row: ExportRow, include_deleted: bool) -> list:
     rec = row.record
     values = [
-        int(rec.month) if rec.month else None,
+        export_month(rec),
         _as_datetime(rec.date),
         rec.customer or None,
         rec.company or None,

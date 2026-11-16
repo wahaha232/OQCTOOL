@@ -159,7 +159,8 @@ def run(app, tmp) -> int:
     check("登錄時間是 datetime", isinstance(r2[11], datetime), repr(r2[11]))
     check("登錄時間格式", ws.cell(row=2, column=12).number_format == "yyyy/mm/dd hh:mm:ss")
     r3 = [c.value for c in ws[3]]
-    check("未填數量/箱數/月份為 None", r3[7] is None and r3[8] is None and r3[0] is None,
+    check("未填數量/箱數為 None、月份依日期(v1.12.1)", r3[7] is None and r3[8] is None
+          and r3[0] == (r3[1].month if r3[1] else None),
           repr((r3[0], r3[7], r3[8])))
     check("空報告類型為 None", r3[6] is None, repr(r3[6]))
     check("無法解析的登錄時間以文字寫入", r3[11] == "手動補登", repr(r3[11]))

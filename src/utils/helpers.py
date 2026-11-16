@@ -432,6 +432,21 @@ def date_window(anchor: date | datetime, days: int = 7) -> tuple[date, date]:
     return end - timedelta(days=span), end
 
 
+def display_month(record) -> int | None:
+    """畫面與匯出使用的月份(v1.12.1)：有日期就用日期的月份，沒有日期才用月份欄。
+
+    舊 Excel 的月份欄多半只在每月第一列填寫，匯入時沿用上一列，造成例如 5～8 月
+    的紀錄月份是 4；資料庫保留原值，顯示與匯出一律依日期，兩邊才會一致。
+    """
+    d = record_date(record)
+    if d is not None:
+        return d.month
+    try:
+        return int(getattr(record, "month", 0) or 0) or None
+    except (TypeError, ValueError):
+        return None
+
+
 def record_date(record) -> date | None:
     """取出紀錄的純日期(不含時分秒)；無日期回 None。
 
