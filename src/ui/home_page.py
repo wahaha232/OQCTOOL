@@ -561,20 +561,33 @@ class HomePage(QWidget):
 
         日期/數量/箱數 用數值排序(避免字串排序造成 1000 < 99)；
         公司/出通單號 用文字排序。排序只在 UI 層，不動資料順序。
+        v1.10.6：補上出口/國內、報告類型、登錄時間三欄(先前點了箭頭會變但順序不動)；
+        每欄最後加紀錄編號，同值的紀錄在降冪時也會跟著反過來，順序固定。
         """
+        rid = lambda r: r.record_id or 0                      # noqa: E731
         if col == COL_DATE:
-            return lambda r: (helpers.record_date(r) or date.min,)
+            return lambda r: (helpers.record_date(r) or date.min, rid(r))
         if col == COL_QTY:
-            return lambda r: (int(r.quantity or 0),)
+            return lambda r: (int(r.quantity or 0), rid(r))
         if col == COL_BOX:
-            return lambda r: (int(r.box_count or 0),)
+            return lambda r: (int(r.box_count or 0), rid(r))
         if col == COL_COMPANY:
-            return lambda r: ((r.company or ""),)
+            return lambda r: (r.company or "", rid(r))
         if col == COL_DOC:
-            return lambda r: ((r.document_number or ""),)
+            return lambda r: (r.document_number or "", rid(r))
         if col == COL_CUSTOMER:
-            return lambda r: ((r.customer or ""),)
-        return lambda r: ("",)
+            return lambda r: (r.customer or "", rid(r))
+        if col == COL_SHIP:
+            return lambda r: (r.shipment_type or "", r.transport or "", rid(r))
+        if col == COL_REPORT:
+            return lambda r: (r.report_type or "", rid(r))
+        if col == COL_CREATED:
+            # 有時間的依時間；只有文字(舊資料)的排在後面依文字；都沒有的排最前。
+            return lambda r: ((2, r.created_at, "") if r.created_at is not None
+                              else (1, datetime.min, r.created_at_text)
+                              if r.created_at_text else (0, datetime.min, ""),
+                              rid(r))
+        return lambda r: (rid(r),)
 
     def _apply_sort(self, rows):
         if self._sort_col is None:

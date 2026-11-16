@@ -155,3 +155,30 @@ def test_verify_fails_when_required_script_missing(tmp_path, monkeypatch, capsys
     out = capsys.readouterr().out
     assert rc != 0
     assert "全部通過" not in out
+
+
+# ---------------------------------------------------------------- v1.10.6 首頁排序
+def test_home_sort_covers_all_columns():
+    """每一欄都要真的能排序(先前出口/國內、報告類型、登錄時間點了不會動)。"""
+    from src.models.oqc_record import OQCRecord
+    from src.ui import home_page as hp
+
+    def rec(i, ship, transport, report, created, text=""):
+        r = OQCRecord(date=D(2026, 11, 16), month=11, customer="客戶A", company="力禾",
+                      document_number=f"SCO-{i}", shipment_type=ship, transport=transport,
+                      report_type=report, quantity=1, box_count=1, created_at=created)
+        r.record_id, r.created_at_text = i, text
+        return r
+    rows = [rec(1, "國內", "", "電子", D(2026, 11, 16, 9, 0)),
+            rec(2, "出口", "BOAT", "紙本", None, "2026/11/01 舊資料"),
+            rec(3, "出口", "AIR", "紙本＋電子", D(2026, 11, 16, 8, 0)),
+            rec(4, "國內", "", "電子", None)]
+    key = lambda col: hp.HomePage._sort_key(None, col)          # noqa: E731
+    order = lambda col, desc=False: [r.record_id for r in        # noqa: E731
+                                     sorted(rows, key=key(col), reverse=desc)]
+    assert order(hp.COL_SHIP) == [3, 2, 1, 4]                  # 出口(AIR,BOAT)→國內
+    assert order(hp.COL_REPORT) == [2, 3, 1, 4]                # 紙本→紙本＋電子→電子
+    assert order(hp.COL_CREATED) == [4, 2, 3, 1]               # 無→只有文字→依時間
+    assert order(hp.COL_REPORT, desc=True) == [4, 1, 3, 2]     # 同值也跟著反過來
+    for col in range(len(hp.HEADERS)):                         # 每欄的排序都會改變順序
+        assert order(col) != order(col, desc=True), col
