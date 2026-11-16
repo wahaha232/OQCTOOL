@@ -159,8 +159,9 @@ def test_source_excel_never_deleted(tmp_path):
     assert len(_backups_of(bdir)) == 1
 
 
-def test_default_keep_comes_from_settings(tmp_path, monkeypatch):
-    """未指定 keep 時，應採用 settings.keep_backups（此處強制為 2）。"""
+def test_default_keep_does_not_read_settings_file(tmp_path, monkeypatch):
+    """v1.10.4：未指定 keep 時用預設 30 份，不再自己讀 settings.json（此處設定檔寫 2）。
+    使用者設定的份數由 AppContext.make_backup_service 明確傳入。"""
     cfg = _tmp_cfg(tmp_path)
     os.makedirs(os.path.dirname(cfg), exist_ok=True)
     with open(cfg, "w", encoding="utf-8") as f:
@@ -173,11 +174,7 @@ def test_default_keep_comes_from_settings(tmp_path, monkeypatch):
     src = _make_source(tmp_path)
     bdir = str(tmp_path / "backup")
     svc = BackupService(src, bdir)           # keep 未指定
-    assert svc.keep == 2
-    for i in range(5):
-        p = svc.create_backup()
-        os.utime(p, (1000 + i, 1000 + i))
-    assert len(_backups_of(bdir)) == 2
+    assert svc.keep == 30
 
 
 def test_cleanup_failure_does_not_raise(tmp_path, monkeypatch):

@@ -30,28 +30,16 @@ DEFAULT_KEEP_BACKUPS = 30
 log = get_logger("backup")
 
 
-def settings_keep_backups() -> int:
-    """讀取設定檔的 keep_backups（預設 30）。
-
-    為什麼不直接在服務層 import SettingsManager：
-    BackupService 是純檔案服務，不應依賴 UI 設定模組；此處以最小方式
-    取得使用者設定，且任何讀取失敗都退回預設值，不影響備份流程。
-    """
-    try:
-        from src.utils.settings_manager import SettingsManager
-        return SettingsManager().get_int("keep_backups", DEFAULT_KEEP_BACKUPS)
-    except Exception:                       # pragma: no cover - 防禦性
-        return DEFAULT_KEEP_BACKUPS
-
-
 class BackupService:
     def __init__(self, source_path: str, backup_dir: str | None = None,
                  keep: int | None = None):
         self.source_path = source_path
         self.backup_dir = backup_dir or self._default_backup_dir(source_path)
-        # keep: None = 依 settings.keep_backups；0 = 全留永不刪；>0 = 只留最近 keep 份。
+        # keep: None = 預設 30 份；0 = 全留永不刪；>0 = 只留最近 keep 份。
+        # 使用者設定的份數由呼叫端傳入(AppContext.make_backup_service)；
+        # 服務層不再自己讀 settings.json，避免測試或其他路徑讀到正式設定(v1.10.4)。
         if keep is None:
-            keep = settings_keep_backups()
+            keep = DEFAULT_KEEP_BACKUPS
         self.keep = max(0, int(keep))
         # 備份檔名的基底(stem/ext)；子類別可改(例：資料庫備份用 xxx_backup)
         stem, ext = os.path.splitext(os.path.basename(source_path))
@@ -187,7 +175,7 @@ class SqliteBackupService(BackupService):
 
     - 檔名：{資料庫檔名}_backup_{YYYYMMDD}_{HHMMSS}_{毫秒}.db
       (例 oqc_records_backup_20261110_093000_123.db)，預設放資料庫同層的 backup 資料夾。
-    - 保留份數與輪替規則沿用 BackupService(keep=None → settings.keep_backups；
+    - 保留份數與輪替規則沿用 BackupService(keep=None → 預設 30 份；
       0 = 永不刪除；>0 = 只留最近 keep 份)。
     - 先寫到 .partial 暫存檔、通過 quick_check 後才改成正式檔名；失敗不留半成品。
     - backup_if_due()：給「寫入前自動備份」用，距離最新一份備份未滿

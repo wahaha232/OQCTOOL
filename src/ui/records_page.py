@@ -29,6 +29,7 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QDateEdit, QDialog,
                                QVBoxLayout, QWidget)
 
 from src.ui import icons
+from src.services import company_detector as cd
 from src.services import excel_exporter
 from src.services.record_repository import (RecordConflictError,
                                             StorageLockedError)
@@ -43,7 +44,8 @@ log = get_logger("records")
 
 COLUMNS = ["月份", "日期", "客戶名稱", "公司", "出通單號", "出口/國內",
            "報告類型", "數量（K）", "箱數", "登錄時間"]
-FILTER_KEYS = ["全部", "力禾", "力垣", "健略", "交邦", "日電貿", "通盛"]
+# 公司清單與公司判別規則同一來源(v1.10.4)：新增公司只改 company_detector。
+FILTER_KEYS = ["全部"] + cd.COMPANIES_DISPLAY
 # 2026/11 介面最佳化第 2 天：新增篩選(多個條件為 AND；不記在設定)
 SHIP_FILTERS = ["全部", "出口", "國內", "未填"]
 REPORT_FILTERS = ["全部", "紙本", "電子", "紙本＋電子", "未填"]

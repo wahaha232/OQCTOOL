@@ -33,6 +33,13 @@ COMPANY_FALLBACK: str = "健略"
 # 所有已知公司清單(排序)，供 UI 下拉 / 統計分群使用。
 ALL_COMPANIES: list[str] = sorted(set(COMPANY_RULES.values()) | {COMPANY_FALLBACK})
 
+# 畫面上的顯示順序(紀錄管理篩選等)。新增公司只要改上面的 COMPANY_RULES，
+# 沒列在這裡的公司會自動排在最後，不會漏掉(v1.10.4)。
+_DISPLAY_ORDER = ["力禾", "力垣", "健略", "交邦", "日電貿", "通盛"]
+COMPANIES_DISPLAY: list[str] = (
+    [c for c in _DISPLAY_ORDER if c in ALL_COMPANIES]
+    + [c for c in ALL_COMPANIES if c not in _DISPLAY_ORDER])
+
 
 class CompanyDetectionResult:
     """封裝一次判別結果，便於 UI 顯示與測試。

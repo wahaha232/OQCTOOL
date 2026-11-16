@@ -140,3 +140,28 @@ def test_records_month_column_sorts_by_date(tmp_path, qapp=None):
         dates = [page.table.item(i, rp.C_DATE).text() for i in range(page.table.rowCount())]
         assert dates == ["2026/04/22", "2026/09/09", "2026/10/01",
                          "2026/11/02", "2026/11/16"], (col, dates)
+
+
+# ---------------------------------------------------------------- v1.10.4
+def test_company_filter_follows_detector_rules(monkeypatch):
+    from src.services import company_detector as cd
+    from src.ui import records_page as rp
+    assert rp.FILTER_KEYS[0] == "全部"
+    assert sorted(rp.FILTER_KEYS[1:]) == sorted(cd.ALL_COMPANIES)
+    assert rp.FILTER_KEYS[1:4] == ["力禾", "力垣", "健略"]      # 原本的顯示順序不變
+
+
+def test_entry_clear_form_focuses_customer(tmp_path):
+    from PySide6.QtWidgets import QApplication
+    from src.ui.app_context import AppContext
+    from src.ui.entry_page import EntryPage
+    app = QApplication.instance() or QApplication([])
+    s = sm.SettingsManager(str(tmp_path / "s.json"))
+    s.set("db_file", str(tmp_path / "none.db"))
+    page = EntryPage(AppContext(s))
+    page.show()
+    page.doc_edit.setFocus()
+    page.clear_form()
+    app.processEvents()
+    assert page.customer_combo.hasFocus() or page.customer_combo.lineEdit().hasFocus()
+    page.close()

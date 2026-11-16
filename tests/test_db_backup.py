@@ -72,9 +72,14 @@ def test_keep_zero_never_deletes(db):
     assert len(svc.list_backups()) == 4
 
 
-def test_keep_from_settings(db, monkeypatch):
-    monkeypatch.setattr(bs, "settings_keep_backups", lambda: 2)
-    svc = bs.SqliteBackupService(db)
+def test_keep_from_settings(db, tmp_path):
+    """使用者設定的保留份數由 AppContext 傳入備份服務(v1.10.4)。"""
+    from src.ui.app_context import AppContext
+    from src.utils.settings_manager import SettingsManager
+    s = SettingsManager(str(tmp_path / "s.json"))
+    s.set("db_file", db)
+    s.set("keep_backups", 2)
+    svc = AppContext(s).make_backup_service()
     for _ in range(4):
         svc.create_backup()
     assert svc.keep == 2 and len(svc.list_backups()) == 2

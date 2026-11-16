@@ -479,6 +479,8 @@ class EntryPage(QWidget):
         self._set_company_state("", "請先輸入出通單號。", warn=False)
         self._hide_doc_duplicate()
         self._sync_created_at_label()
+        # 清空後游標回到客戶名稱，可直接用鍵盤登打下一筆(v1.10.4)。
+        self.customer_combo.setFocus(Qt.OtherFocusReason)
 
     def _clear_for_next(self):
         """存檔後保留客戶與出貨別：只清空出通單號、數量、箱數、併箱。
