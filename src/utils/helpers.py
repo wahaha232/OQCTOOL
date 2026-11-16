@@ -36,6 +36,11 @@ def clean_text(value, upper: bool = False) -> str:
     return text.upper() if upper else text
 
 
+def is_formula_text(value) -> bool:
+    """是否為 Excel 公式文字(以「=」開頭；openpyxl 未計算時讀到的就是公式本身)。"""
+    return isinstance(value, str) and value.strip().startswith("=")
+
+
 def to_int_number(value, default: int = 0) -> int:
     """把數量／箱數等輸入轉為整數；空值或非數字回 default。
 

@@ -182,3 +182,52 @@ def test_home_sort_covers_all_columns():
     assert order(hp.COL_REPORT, desc=True) == [4, 1, 3, 2]     # 同值也跟著反過來
     for col in range(len(hp.HEADERS)):                         # 每欄的排序都會改變順序
         assert order(col) != order(col, desc=True), col
+
+
+# ---------------------------------------------------------------- v1.10.7
+def test_formula_cells_not_parsed_as_numbers(tmp_path):
+    """「=B5*2」不得被讀成 5：以 0 匯入並標記無法解析。"""
+    row = [9, D(2026, 9, 1), "客戶A", "力禾", "SCO-1", "出口", 1, "=B5*2", "=C3*D3",
+           None, None, None, None]
+    x = str(tmp_path / "a.xlsx")
+    _book(x, rows=[row])
+    parsed, _ = imp.read_excel_rows(x, "NEW")
+    rec = parsed[0].record
+    assert rec.quantity == 0 and rec.box_count == 0
+    flags, _raw = imp.build_flags(parsed[0])
+    assert "quantity_unparsed" in flags and "box_unparsed" in flags
+
+
+@pytest.mark.parametrize("kind", ["zero_bytes", "foreign_sqlite"])
+def test_broken_or_foreign_db_is_not_auto_initialized(tmp_path, kind):
+    import sqlite3
+    from src.services import sqlite_repository as sq
+    from src.services.storage_errors import StorageReadError
+    db = str(tmp_path / "oqc.db")
+    if kind == "zero_bytes":
+        open(db, "wb").close()
+    else:
+        c = sqlite3.connect(db)
+        c.execute("CREATE TABLE other(x)")
+        c.commit()
+        c.close()
+    before = open(db, "rb").read()
+    with pytest.raises(StorageReadError):
+        sq.SqliteRecordRepository(db).list_records()
+    assert open(db, "rb").read() == before            # 檔案完全沒被改(沒有自動建表)
+
+
+def test_portable_verify_rejects_user_data(tmp_path, capsys):
+    import sys
+    from pathlib import Path
+    sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(
+        os.path.abspath(__file__))), "tools"))
+    import make_portable as mp
+    target = tmp_path / "dist" / mp.PORTABLE_DIR
+    (target / "data" / "backup").mkdir(parents=True)
+    (target / "data" / "oqc_records.db").write_bytes(b"SQLite")
+    (target / mp.APP_EXE_NAME).write_bytes(b"MZ")
+    found = mp.find_user_data(target)
+    assert any(p.name == "oqc_records.db" for p in found)
+    rc = mp.run_verify(Path(tmp_path))
+    assert rc != 0 and "使用者資料" in capsys.readouterr().out

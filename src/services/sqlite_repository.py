@@ -284,6 +284,13 @@ class SqliteRecordRepository(RecordRepository):
     def _open(self) -> sqlite3.Connection:
         if not os.path.exists(self.db_path):
             raise FileNotFoundError(f"找不到資料庫檔：{self.db_path}")
+        # v1.10.7：0 位元組或沒有本程式結構的檔案，不可在這裡自動建表(只有
+        # create_database 能建)；否則損壞的資料庫會被當成空資料庫繼續使用，
+        # 自動備份輪替還會逐步取代原本正常的備份。
+        if os.path.getsize(self.db_path) == 0:
+            raise StorageReadError(
+                f"資料庫檔是空的(0 位元組)，可能已損壞：{self.db_path}\n"
+                "請從備份還原，或在［設定］重新指定資料庫。")
         try:
             conn = connect(self.db_path)
         except sqlite3.Error as exc:
@@ -291,6 +298,9 @@ class SqliteRecordRepository(RecordRepository):
                 raise _locked_error(self.db_path) from exc
             raise StorageReadError(f"無法開啟資料庫：{exc}") from exc
         try:
+            if conn.execute("PRAGMA user_version").fetchone()[0] == 0:
+                raise StorageReadError(
+                    f"這個檔案不是本程式的資料庫(或結構已損壞)：{self.db_path}")
             ensure_schema(conn)
         except sqlite3.DatabaseError as exc:
             conn.close()

@@ -8,8 +8,10 @@
 
 ## 專案
 
-- 技術：Python + PySide6 (Qt) + openpyxl。
-- 正式資料來源：使用者指定的 Excel 檔（不另存 DB/JSON）。
+- 技術：Python + PySide6 (Qt) + SQLite（內建 sqlite3）+ openpyxl。
+- 正式資料來源：內建 SQLite 資料庫（預設 exe 旁 `data\oqc_records.db`，設定鍵 `db_file`；v1.8.0 起）。
+  Excel 只用於「從 Excel 匯入」（唯讀）與「匯出 Excel」（產生新檔），程式不再寫回任何 Excel。
+  資料庫與備份含客戶資料，不可 commit、不可放進可攜版散布資料夾。
 - 進入點：`main.py`；原始碼於 `src/`，測試於 `tests/`。
 
 ## 測試指令

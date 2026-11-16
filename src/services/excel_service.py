@@ -254,10 +254,14 @@ class ExcelService:
                 rec.report_type = helpers.report_value_to_text(rep)
             qty_raw = ws.cell(row=r, column=c_qty).value if c_qty else None
             box_raw = ws.cell(row=r, column=c_box).value if c_box else None
+            # 公式儲存格(以「=」開頭的文字)不從公式裡抓數字(v1.10.7)：
+            # 例「=B5*2」先前會被讀成 5；改以 0 匯入並由匯入標記為無法解析。
             if c_qty:
-                rec.quantity = helpers.to_int_number(qty_raw)
+                rec.quantity = (0 if helpers.is_formula_text(qty_raw)
+                                else helpers.to_int_number(qty_raw))
             if c_box:
-                rec.box_count = helpers.to_int_number(box_raw)
+                rec.box_count = (0 if helpers.is_formula_text(box_raw)
+                                 else helpers.to_int_number(box_raw))
             if c_mbox:
                 raw_mbox = ws.cell(row=r, column=c_mbox).value
                 rec.merged_box = ("" if raw_mbox in (None, "")

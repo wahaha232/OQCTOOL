@@ -116,7 +116,24 @@ def build_portable(root: Path, exe: Path | None = None) -> Path:
         json.dumps(DEFAULT_SETTINGS, ensure_ascii=False, indent=2) + "\n",
         encoding="utf-8")
 
+    # v1.10.7：舊資料夾若因檔案被鎖而沒刪乾淨，可能殘留真實資料庫/備份；
+    # 散布用的資料夾絕不可帶資料 → 發現就中止。
+    leftovers = find_user_data(target)
+    if leftovers:
+        raise RuntimeError(
+            "可攜版資料夾殘留使用者資料，已中止(請關閉從 dist 執行的程式後重試)：\n  "
+            + "\n  ".join(str(p) for p in leftovers[:10]))
     return target
+
+
+def find_user_data(target: Path) -> list[Path]:
+    """可攜版資料夾內不該出現的使用者資料：data、backup 資料夾、*.db 系列、匯入報告。"""
+    if not target.exists():
+        return []
+    found = [p for p in (target / "data", target / "backup") if p.exists()]
+    for pattern in ("*.db", "*.db-*", "*.db.bak", "import_report_*.txt", "*.xlsx"):
+        found += [p for p in target.rglob(pattern) if p not in found]
+    return found
 
 
 def _kill_running_app() -> None:
@@ -218,6 +235,14 @@ def run_verify(root: Path) -> int:
     exe = root / "dist" / PORTABLE_DIR / APP_EXE_NAME
     if not exe.exists():
         print(f"[FAIL] 找不到 {exe}")
+        return 1
+
+    # v1.10.7：散布資料夾不得含使用者資料(最優先檢查)
+    leftovers = find_user_data(exe.parent)
+    if leftovers:
+        print("[FAIL] 可攜版資料夾含有使用者資料，不可散布：")
+        for p in leftovers[:10]:
+            print(f"       {p}")
         return 1
 
     # 先擋「忘記進版」：版號與 CHANGELOG 不一致就直接失敗。

@@ -139,7 +139,8 @@ def build_flags(row: ParsedRow) -> tuple[list[str], str]:
         cell = raw.get(key)
         if isinstance(cell, str) and cell.strip():
             # v1.10.5：以「是否解析成功」判斷，不用數值真假(文字「0」是有效的 0)。
-            ok = helpers.to_int_number(cell, default=None) is not None
+            ok = (not helpers.is_formula_text(cell)        # 公式一律視為無法解析
+                  and helpers.to_int_number(cell, default=None) is not None)
             flags.append(f"{prefix}_text" if ok else f"{prefix}_unparsed")
     return flags, report_raw
 
