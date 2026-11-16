@@ -123,23 +123,30 @@ def test_same_millisecond_backups_never_return_missing_path(tmp_path, monkeypatc
         assert len(svc.list_backups()) <= keep
 
 
-# ---------------------------------------------------------------- P2-2
-@pytest.mark.parametrize("text,flag", [("0", None), ("100", None), ("1,200", "text"),
-                                       ("1.5K", "text"), ("ABC", "unparsed"), ("  ", None)])
-def test_text_zero_is_not_unparsed(tmp_path, text, flag):
+# ---------------------------------------------------------------- P2-2 / P3-01(v1.10.8 補強)
+@pytest.mark.parametrize("text,value,kind", [
+    ("0", 0, "text"), ("100", 100, "text"), ("1,200", 1200, "text"),
+    ("1.5K", 1500, "text"), ("ABC", 0, "unparsed"), ("  ", 0, None),
+    ("=B5*2", 0, "unparsed")])
+def test_text_quantity_value_and_flags(tmp_path, text, value, kind):
+    """文字數量/箱數：檢查轉出的數值，以及 *_text／*_unparsed 標記完全正確。"""
     row = [9, D(2026, 9, 1), "客戶A", "力禾", "SCO-1", "出口", 1, text, text,
            None, None, None, None]
     x = str(tmp_path / "a.xlsx")
     _book(x, rows=[row])
     parsed, _ = imp.read_excel_rows(x, "NEW")
+    rec = parsed[0].record
+    assert (rec.quantity, rec.box_count) == (value, value), text
     flags, _raw = imp.build_flags(parsed[0])
     for prefix in ("quantity", "box"):
-        assert (f"{prefix}_unparsed" in flags) == (flag == "unparsed"), (text, flags)
+        got = {f for f in flags if f.startswith(prefix + "_")}
+        assert got == ({f"{prefix}_{kind}"} if kind else set()), (text, flags)
 
 
-# ---------------------------------------------------------------- P2-3
-def test_verify_fails_when_required_script_missing(tmp_path, monkeypatch, capsys):
-    import shutil
+# ---------------------------------------------------------------- P2-3(v1.10.8 補強)
+def _verify_project(tmp_path, monkeypatch, present):
+    """建立最小專案：bump_version.py 存在且檢查成功，必要驗證腳本只放 present 指定的。"""
+    import subprocess
     import sys
     from pathlib import Path
     sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(
@@ -151,10 +158,43 @@ def test_verify_fails_when_required_script_missing(tmp_path, monkeypatch, capsys
     exe.write_bytes(b"MZ")
     (root / "tools").mkdir()
     (root / "tests").mkdir()
-    rc = mp.run_verify(Path(root))
+    (root / "tools" / "bump_version.py").write_text("", encoding="utf-8")
+    for name in present:
+        (root / "tests" / name).write_text("", encoding="utf-8")
+    ran = []
+
+    class _Ok:
+        returncode = 0
+
+    def fake_run(cmd, **kw):
+        ran.append(os.path.basename(str(cmd[3])))
+        return _Ok()
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    return mp, Path(root), ran
+
+
+A, B = "_verify_build_contains.py", "_verify_runtime_date_guard.py"
+
+
+@pytest.mark.parametrize("present,missing", [([B], [A]), ([A], [B]), ([], [A, B])])
+def test_verify_fails_when_required_script_missing(tmp_path, monkeypatch, capsys,
+                                                    present, missing):
+    mp, root, ran = _verify_project(tmp_path, monkeypatch, present)
+    rc = mp.run_verify(root)
     out = capsys.readouterr().out
     assert rc != 0
+    assert "找不到必要的驗證腳本" in out
+    for name in missing:
+        assert name in out
     assert "全部通過" not in out
+    assert ran == ["bump_version.py"]             # 有走過版本檢查，才停在缺腳本
+
+
+def test_verify_passes_only_when_all_scripts_ran(tmp_path, monkeypatch, capsys):
+    mp, root, ran = _verify_project(tmp_path, monkeypatch, [A, B])
+    assert mp.run_verify(root) == 0
+    assert "全部通過" in capsys.readouterr().out
+    assert ran == ["bump_version.py", A, B]
 
 
 # ---------------------------------------------------------------- v1.10.6 首頁排序
@@ -231,3 +271,93 @@ def test_portable_verify_rejects_user_data(tmp_path, capsys):
     assert any(p.name == "oqc_records.db" for p in found)
     rc = mp.run_verify(Path(tmp_path))
     assert rc != 0 and "使用者資料" in capsys.readouterr().out
+
+
+# ---------------------------------------------------------------- v1.10.8 備份暫存檔
+@pytest.mark.parametrize("fail_at", ["backup", "quick_check", "replace"])
+def test_sqlite_backup_failure_leaves_no_partial(tmp_path, monkeypatch, fail_at):
+    import glob
+    import sqlite3
+    from src.services import backup_service as bs
+    from src.services import sqlite_repository as sq
+    db = str(tmp_path / "oqc.db")
+    sq.create_database(db)
+    bdir = str(tmp_path / "backup")
+    svc = bs.SqliteBackupService(db, bdir, keep=5)
+    real_connect = sqlite3.connect
+
+    class _Conn:
+        def __init__(self, c):
+            self._c = c
+
+        def backup(self, dst):
+            if fail_at == "backup":
+                raise sqlite3.OperationalError("disk I/O error")
+            return self._c.backup(dst._c if isinstance(dst, _Conn) else dst)
+
+        def execute(self, sql, *a):
+            if fail_at == "quick_check" and "quick_check" in sql:
+                class _R:
+                    def fetchone(self):
+                        return ("*** in database main ***",)
+                return _R()
+            return self._c.execute(sql, *a)
+
+        def close(self):
+            self._c.close()
+    monkeypatch.setattr(bs.sqlite3, "connect", lambda *a, **k: _Conn(real_connect(*a, **k)))
+    if fail_at == "replace":
+        def bad_replace(a, b):
+            raise OSError(28, "No space left on device")
+        monkeypatch.setattr(bs.os, "replace", bad_replace)
+    assert svc.create_backup() is None
+    assert not glob.glob(os.path.join(bdir, "*.partial"))
+    assert svc.list_backups() == []
+    monkeypatch.undo()
+    ok = bs.SqliteBackupService(db, bdir, keep=5).create_backup()   # 正常備份仍可用
+    assert ok and os.path.exists(ok)
+
+
+# ---------------------------------------------------------------- v1.10.8 表頭比對
+@pytest.mark.parametrize("before", [True, False])
+def test_exact_header_wins_over_prefix(tmp_path, before):
+    """「公司備註」「出通單號備註」不論在正式欄位前後，都要對到正式欄位。"""
+    from src.services.excel_service import ExcelService
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "NEW"
+    extra = ["公司備註", "出通單號備註"]
+    headers = (extra + HEADERS) if before else (HEADERS + extra)
+    ws.append(headers)
+    row = dict(zip(HEADERS, ROWS[0]))
+    ws.append([("備註" if h in extra else row[h]) for h in headers])
+    x = str(tmp_path / "a.xlsx")
+    wb.save(x)
+    wb.close()
+    svc = ExcelService(x, "NEW")
+    svc.load()
+    try:
+        assert headers[svc.column_map["company"] - 1] == "公司"
+        assert headers[svc.column_map["document_number"] - 1] == "出通單號"
+        assert svc.ambiguous_columns == {}
+    finally:
+        svc.close()
+    parsed, _ = imp.read_excel_rows(x, "NEW")
+    assert parsed[0].record.company == "力禾"
+    assert parsed[0].record.document_number == "SCO-001"
+
+
+def test_ambiguous_prefix_headers_stop_import(tmp_path):
+    """沒有完全相同的「公司」欄，卻有兩欄開頭是公司 → 停止並列出欄名。"""
+    headers = [("公司別" if h == "公司" else h) for h in HEADERS] + ["公司備註"]
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "NEW"
+    ws.append(headers)
+    ws.append(list(ROWS[0]) + ["備註"])
+    x = str(tmp_path / "a.xlsx")
+    wb.save(x)
+    wb.close()
+    with pytest.raises(imp.ExcelImportError, match="公司別.*公司備註"):
+        imp.import_excel(x, "NEW", str(tmp_path / "a.db"))
+    assert not os.path.exists(str(tmp_path / "a.db"))

@@ -60,6 +60,7 @@ class ExcelService:
         self.workbook: openpyxl.Workbook | None = None
         self.worksheet = None
         self.column_map: dict[str, int] = {}
+        self.ambiguous_columns: dict[str, list[str]] = {}   # 欄位 → 都像它的表頭
         self.header_row = 1
 
     # ------------------------------------------------------------------ #
@@ -138,17 +139,34 @@ class ExcelService:
         ws = self.worksheet
         if ws is None:
             return
-        found: dict[str, int] = {}
+        headers: dict[int, str] = {}
         for c in range(1, ws.max_column + 1):
             cell = ws.cell(row=self.header_row, column=c)
             if not cell.value:
                 continue        # 空欄(含「反白複製出來但沒有值」的假欄位)
             val = str(cell.value).strip()
-            if not val:
+            if val:
+                headers[c] = val
+        # v1.10.8：先找「名稱完全相同」的欄位，再用「開頭相同」補沒找到的欄位。
+        # 先前只要開頭相同就先到先贏，「公司備註」排在「公司」前面時會對錯欄。
+        found: dict[str, int] = {}
+        for c, val in headers.items():
+            for field, cands in FIELD_HEADER_CANDIDATES.items():
+                if field not in found and val in cands:
+                    found[field] = c
+                    break
+        used = set(found.values())
+        self.ambiguous_columns = {}
+        for field, cands in FIELD_HEADER_CANDIDATES.items():
+            if field in found:
                 continue
-            field = self._match_field(val, found)
-            if field:
-                found[field] = c
+            hits = [c for c, val in headers.items() if c not in used
+                    and any(val.startswith(cand) for cand in cands)]
+            if len(hits) == 1:
+                found[field] = hits[0]
+                used.add(hits[0])
+            elif len(hits) > 1:      # 無法判斷是哪一欄 → 不猜，留給匯入時說明並停止
+                self.ambiguous_columns[field] = [headers[c] for c in hits]
         self.column_map = found
         # 欄位對應屬「正常操作不需要」的診斷細節 → DEBUG，
         # 讓 INFO 只保留 startup / 寫入 / 刪除 / 備份 / 錯誤等真正有用的訊息。

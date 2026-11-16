@@ -213,20 +213,30 @@ class SqliteBackupService(BackupService):
     def _copy_to(self, target: str) -> None:
         partial = target + ".partial"
         src_uri = Path(os.path.abspath(self.source_path)).as_uri() + "?mode=ro"
-        src = sqlite3.connect(src_uri, uri=True, timeout=10)
+        done = False
         try:
-            dst = sqlite3.connect(partial)
+            src = sqlite3.connect(src_uri, uri=True, timeout=10)
             try:
-                src.backup(dst)
-                ok = dst.execute("PRAGMA quick_check").fetchone()[0]
+                dst = sqlite3.connect(partial)
+                try:
+                    src.backup(dst)
+                    ok = dst.execute("PRAGMA quick_check").fetchone()[0]
+                finally:
+                    dst.close()
             finally:
-                dst.close()
+                src.close()
+            if str(ok).lower() != "ok":
+                raise sqlite3.DatabaseError(f"備份檔檢查未通過：{ok}")
+            os.replace(partial, target)
+            done = True
         finally:
-            src.close()
-        if str(ok).lower() != "ok":
-            os.remove(partial)
-            raise sqlite3.DatabaseError(f"備份檔檢查未通過：{ok}")
-        os.replace(partial, target)
+            # v1.10.8：只要沒有成功換成正式檔名，一律清掉暫存檔(不遮蔽原本的例外)。
+            if not done:
+                try:
+                    if os.path.exists(partial):
+                        os.remove(partial)
+                except OSError as exc:
+                    log.warning("無法刪除備份暫存檔 %s: %s", partial, exc)
 
     def latest_backup_time(self) -> datetime | None:
         files = self.list_backups()

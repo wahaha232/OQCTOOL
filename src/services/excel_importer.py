@@ -169,6 +169,13 @@ def read_excel_rows(xlsx_path: str, sheet_name: str | None) -> tuple[list[Parsed
         # v1.10.5：工作表有內容，卻對不到必要欄位或讀到 0 筆 → 停止，
         # 避免「0 筆對 0 筆」被判成一致。只有表頭(或全空)的空表仍可匯入成空資料庫。
         has_data = svc.has_data_below_header()
+        # v1.10.8：多個表頭都像同一個欄位(例「數量備註」「數量合計」)又沒有完全相同的 → 停止
+        if svc.ambiguous_columns:
+            detail = "；".join("、".join(f"「{h}」" for h in names)
+                              for names in svc.ambiguous_columns.values())
+            raise ExcelImportError(
+                f"工作表「{svc.sheet_name}」有表頭無法判斷是哪一欄：{detail}。\n"
+                "請把正式欄位的表頭改成標準名稱(例：公司、出通單號、數量)後再匯入。")
         missing = svc.missing_required_columns()
         if missing and has_data:
             raise ExcelImportError(
