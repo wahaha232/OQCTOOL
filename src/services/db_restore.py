@@ -68,8 +68,13 @@ def _newer_schema_text(conn) -> str:
 
 def _inspect(path: str) -> tuple[bool, str, int | None, int | None]:
     """唯讀檢查一個備份檔：(可用, 問題說明, 有效筆數, 已刪除筆數)。"""
-    if os.path.getsize(path) == 0:
-        return False, "檔案是空的", None, None
+    try:
+        if not os.path.isfile(path):
+            return False, "找不到備份檔", None, None
+        if os.path.getsize(path) == 0:
+            return False, "檔案是空的", None, None
+    except OSError as exc:
+        return False, f"無法存取備份檔：{exc}", None, None
     uri = Path(os.path.abspath(path)).as_uri() + "?mode=ro"
     try:
         conn = sqlite3.connect(uri, uri=True, timeout=5)
@@ -108,14 +113,18 @@ def list_backups(db_path: str) -> list[BackupInfo]:
         m = pat.match(entry.name) if entry.is_file() else None
         if not m:
             continue
+        try:
+            st = entry.stat()
+        except OSError:
+            continue
         label_key = m.group(1) or ""
         try:
             when = datetime.strptime(m.group(2) + m.group(3), "%Y%m%d%H%M%S")
         except ValueError:                            # pragma: no cover - 防禦性
-            when = datetime.fromtimestamp(entry.stat().st_mtime)
+            when = datetime.fromtimestamp(st.st_mtime)
         info = BackupInfo(path=entry.path, time=when,
                           label=LABELS.get(label_key, label_key),
-                          size=entry.stat().st_size)
+                          size=st.st_size)
         info.ok, info.problem, info.active, info.deleted = _inspect(entry.path)
         out.append(info)
     out.sort(key=lambda b: (b.time or datetime.min, b.path), reverse=True)
@@ -128,9 +137,11 @@ def restore_from_backup(db_path: str, backup_path: str) -> str:
     if not ok:
         raise RestoreError(f"這份備份不能用來還原：{problem}")
     # v1.12.1：與正式匯入相同的檢查(-journal/-wal/-shm 暫存檔、試著獨佔鎖定一次)
-    from src.services.formal_import import _ensure_replaceable
+    # 壞掉的資料庫允許放行，讓後續 shutil.copy2 留底並以正常備份取代。
+    from src.services.formal_import import (_ensure_replaceable, _unique,
+                                            remove_db_files)
     try:
-        _ensure_replaceable(db_path)
+        _ensure_replaceable(db_path, allow_corrupt=True)
     except StorageError as exc:
         raise RestoreError(f"資料庫正在被使用，請稍後再試：{exc}") from exc
 
@@ -142,12 +153,20 @@ def restore_from_backup(db_path: str, backup_path: str) -> str:
         if before is None:
             stamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")[:-3]
             stem = os.path.splitext(os.path.basename(db_path))[0]
-            before = os.path.join(backup_dir_for(db_path),
-                                  f"{stem}_backup_before_restore_{stamp}.db")
+            before = _unique(os.path.join(
+                backup_dir_for(db_path),
+                f"{stem}_backup_before_restore_{stamp}.db"))
+            partial_before = before + ".partial"
             try:
                 os.makedirs(os.path.dirname(before), exist_ok=True)
-                shutil.copy2(db_path, before)
+                shutil.copy2(db_path, partial_before)
+                os.replace(partial_before, before)
             except OSError as exc:
+                try:
+                    if os.path.exists(partial_before):
+                        os.remove(partial_before)
+                except OSError:
+                    pass
                 raise RestoreError(f"無法先備份目前的資料庫，已中止還原：{exc}") from exc
 
     # 2. 複製到暫存檔 → 檢查 → 換成正式檔名
@@ -173,6 +192,10 @@ def restore_from_backup(db_path: str, backup_path: str) -> str:
         if newer or foreign:
             raise RestoreError("這份備份不能用來還原："
                                + (newer or "不是本程式的資料庫"))
+        try:
+            _ensure_replaceable(db_path, allow_corrupt=True)
+        except StorageError as exc:
+            raise RestoreError(f"資料庫正在被使用，請稍後再試：{exc}") from exc
         os.replace(staging, db_path)
         done = True
     except RestoreError:
@@ -180,10 +203,7 @@ def restore_from_backup(db_path: str, backup_path: str) -> str:
     except (OSError, sqlite3.Error) as exc:
         raise RestoreError(f"還原失敗，正式資料庫未被修改：{exc}") from exc
     finally:
-        if not done and os.path.exists(staging):
-            try:
-                os.remove(staging)
-            except OSError:
-                pass
+        if not done:
+            remove_db_files(staging)
     log.info("已從備份還原資料庫：%s（還原前備份：%s）", backup_path, before)
     return before or ""

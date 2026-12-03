@@ -82,11 +82,6 @@ _MIGRATIONS: dict[int, str] = {
     1: _SCHEMA_V1,
 }
 
-_COLUMNS = ("month", "date", "customer", "company", "document_number",
-            "doc_key", "shipment_type", "report_type", "quantity",
-            "box_count", "merged_box", "transport", "created_at",
-            "created_at_text")
-
 
 class RecordNotFoundError(RecordConflictError):
     """指定的紀錄不存在、已刪除，或單號與預期不符(已被變動)。"""
@@ -204,18 +199,22 @@ def _locked_error(path: str) -> StorageLockedError:
 # ---------------------------------------------------------------------- #
 # 連線與結構
 # ---------------------------------------------------------------------- #
-def connect(path: str) -> sqlite3.Connection:
-    """開啟資料庫連線(autocommit 模式，交易由呼叫端以 BEGIN 控制)。"""
+def connect(path: str, *, enforce_delete_journal: bool = False) -> sqlite3.Connection:
+    """開啟資料庫連線(autocommit 模式，交易由呼叫端以 BEGIN 控制)。
+
+    enforce_delete_journal=True（建庫與寫入用）：確保日誌為 DELETE（單一檔案），
+    避免純讀取時嘗試切換 journal_mode 觸發寫入鎖定。
+    """
     conn = sqlite3.connect(path, timeout=LOCK_TIMEOUT_SECS,
                            isolation_level=None)
     conn.row_factory = sqlite3.Row
     try:
         conn.execute("PRAGMA foreign_keys = ON")
         conn.execute("PRAGMA synchronous = FULL")
-        # 單機使用維持 DELETE 日誌(單一檔案)；只有被改成其他模式時才改回
-        mode = conn.execute("PRAGMA journal_mode").fetchone()[0]
-        if str(mode).lower() != "delete":
-            conn.execute("PRAGMA journal_mode = DELETE")
+        if enforce_delete_journal:
+            mode = conn.execute("PRAGMA journal_mode").fetchone()[0]
+            if str(mode).lower() != "delete":
+                conn.execute("PRAGMA journal_mode = DELETE")
     except Exception:
         conn.close()
         raise
@@ -239,13 +238,21 @@ def ensure_schema(conn: sqlite3.Connection) -> None:
         return
     conn.execute("BEGIN IMMEDIATE")
     try:
+        version = conn.execute("PRAGMA user_version").fetchone()[0]
+        if version > SCHEMA_VERSION:
+            raise StorageReadError(
+                f"資料庫版本({version})比程式支援的版本({SCHEMA_VERSION})新，"
+                "請更新程式後再開啟。")
         for target in range(version + 1, SCHEMA_VERSION + 1):
             for stmt in _split_sql(_MIGRATIONS[target]):
                 conn.execute(stmt)
             conn.execute(f"PRAGMA user_version = {int(target)}")
         conn.execute("COMMIT")
     except Exception:
-        conn.execute("ROLLBACK")
+        try:
+            conn.execute("ROLLBACK")
+        except sqlite3.Error:
+            pass
         raise
 
 
@@ -262,7 +269,7 @@ def create_database(path: str) -> None:
     """建立新的空白資料庫(含資料表)；檔案已存在時只做結構檢查/升級。"""
     folder = os.path.dirname(os.path.abspath(path))
     os.makedirs(folder, exist_ok=True)
-    conn = connect(path)
+    conn = connect(path, enforce_delete_journal=True)
     try:
         ensure_schema(conn)
     finally:
@@ -287,7 +294,7 @@ class SqliteRecordRepository(RecordRepository):
         return cls(db_path)
 
     # ------------------------------------------------------------------ #
-    def _open(self) -> sqlite3.Connection:
+    def _open(self, *, for_write: bool = False) -> sqlite3.Connection:
         if not os.path.exists(self.db_path):
             raise FileNotFoundError(f"找不到資料庫檔：{self.db_path}")
         # v1.10.7：0 位元組或沒有本程式結構的檔案，不可在這裡自動建表(只有
@@ -298,7 +305,7 @@ class SqliteRecordRepository(RecordRepository):
                 f"資料庫檔是空的(0 位元組)，可能已損壞：{self.db_path}\n"
                 "請從備份還原，或在［設定］重新指定資料庫。")
         try:
-            conn = connect(self.db_path)
+            conn = connect(self.db_path, enforce_delete_journal=for_write)
         except sqlite3.Error as exc:
             if _is_locked(exc):
                 raise _locked_error(self.db_path) from exc
@@ -322,11 +329,23 @@ class SqliteRecordRepository(RecordRepository):
 
     def _open_for_write(self) -> sqlite3.Connection:
         try:
-            return self._open()
+            return self._open(for_write=True)
         except StorageError:
             raise
         except Exception as exc:
             raise StorageReadError(str(exc)) from exc
+
+    def _run_read(self, work):
+        """執行唯讀查詢，統一處理連線關閉與 sqlite3 例外轉譯。"""
+        conn = self._open(for_write=False)
+        try:
+            return work(conn)
+        except sqlite3.Error as exc:
+            if _is_locked(exc):
+                raise _locked_error(self.db_path) from exc
+            raise StorageReadError(f"讀取資料庫失敗：{exc}") from exc
+        finally:
+            conn.close()
 
     def _begin(self, conn: sqlite3.Connection) -> None:
         try:
@@ -374,22 +393,14 @@ class SqliteRecordRepository(RecordRepository):
     # 讀取
     # ------------------------------------------------------------------ #
     def list_records(self) -> list[OQCRecord]:
-        conn = self._open()
-        try:
-            rows = conn.execute(
-                "SELECT * FROM records WHERE deleted = 0 ORDER BY id").fetchall()
-        finally:
-            conn.close()
+        rows = self._run_read(lambda conn: conn.execute(
+            "SELECT * FROM records WHERE deleted = 0 ORDER BY id").fetchall())
         return [row_to_record(r) for r in rows]
 
     def list_customers(self) -> list[str]:
-        conn = self._open()
-        try:
-            rows = conn.execute(
-                "SELECT customer FROM records WHERE deleted = 0 "
-                "AND customer <> '' ORDER BY id").fetchall()
-        finally:
-            conn.close()
+        rows = self._run_read(lambda conn: conn.execute(
+            "SELECT customer FROM records WHERE deleted = 0 "
+            "AND customer <> '' ORDER BY id").fetchall())
         # 依首次出現順序去重(dict 保留插入順序，查找為常數時間)。
         return list(dict.fromkeys(name for (name,) in rows))
 
@@ -399,11 +410,8 @@ class SqliteRecordRepository(RecordRepository):
         sql = "SELECT * FROM records"
         if not include_deleted:
             sql += " WHERE deleted = 0"
-        conn = self._open()
-        try:
-            rows = conn.execute(sql + " ORDER BY id").fetchall()
-        finally:
-            conn.close()
+        rows = self._run_read(
+            lambda conn: conn.execute(sql + " ORDER BY id").fetchall())
         return [ExportRow(record=row_to_record(r), deleted=bool(r["deleted"]),
                           deleted_note=r["deleted_note"] or "",
                           report_type_raw=r["report_type_raw"] or "")
@@ -411,13 +419,9 @@ class SqliteRecordRepository(RecordRepository):
 
     def get_record(self, record_id: int) -> OQCRecord | None:
         """依紀錄編號取得一筆(含已刪除者回 None)。"""
-        conn = self._open()
-        try:
-            row = conn.execute(
-                "SELECT * FROM records WHERE id = ? AND deleted = 0",
-                (record_id,)).fetchone()
-        finally:
-            conn.close()
+        row = self._run_read(lambda conn: conn.execute(
+            "SELECT * FROM records WHERE id = ? AND deleted = 0",
+            (record_id,)).fetchone())
         return row_to_record(row) if row else None
 
     # ------------------------------------------------------------------ #
@@ -447,25 +451,25 @@ class SqliteRecordRepository(RecordRepository):
     def find_duplicate(self, document_number: str,
                        exclude_id: int | None = None) -> OQCRecord | None:
         """唯讀查詢重複單號(存檔前彙整確認用)：不寫入、不觸發備份。"""
-        conn = self._open()
-        try:
-            row = self._duplicate_row(conn, document_number, exclude_id)
-        finally:
-            conn.close()
+        row = self._run_read(
+            lambda conn: self._duplicate_row(conn, document_number, exclude_id))
         return row_to_record(row) if row is not None else None
 
     def add_record(self, record: OQCRecord, *,
                    allow_duplicate: bool = False) -> int:
-        # 登錄時間：與 Excel 版相同，未帶時以「按下儲存的當下」記錄
+        # 登錄時間：未帶時以「按下儲存的當下」記錄；寫入成功後才回寫至 record，
+        # 避免寫入失敗（如重複單號、備份失敗）時汙染呼叫端的物件。
+        auto_created = None
         if record.created_at is None and not (record.created_at_text or "").strip():
-            record.created_at = datetime.now()
-        if record.created_at_text and record.created_at:
-            record.created_at_text = ""
+            auto_created = datetime.now().replace(microsecond=0)
 
         def work(conn):
             if not allow_duplicate:
                 self._check_duplicate(conn, record.document_number)
             values = record_to_row(record)
+            if auto_created is not None:
+                values["created_at"] = datetime_to_text(auto_created)
+                values["created_at_text"] = ""
             values["updated_at"] = datetime_to_text(datetime.now())
             cols = ", ".join(values)
             marks = ", ".join("?" for _ in values)
@@ -474,6 +478,8 @@ class SqliteRecordRepository(RecordRepository):
             return int(cur.lastrowid)
 
         rid = self._run_write(work)
+        if auto_created is not None:
+            record.created_at = auto_created
         record.record_id = rid
         log.info("新增紀錄 #%d: %s (公司=%s)", rid, record.document_number,
                  record.company)
@@ -508,6 +514,8 @@ class SqliteRecordRepository(RecordRepository):
                 self._check_duplicate(conn, record.document_number,
                                       exclude_id=record_id)
             values = record_to_row(record)
+            # 經由系統編輯後一律清除舊匯入殘留的 report_type_raw，避免清空報告類型時舊異常文字復活
+            values["report_type_raw"] = ""
             values["updated_at"] = datetime_to_text(datetime.now())
             assigns = ", ".join(f"{c} = ?" for c in values)
             conn.execute(f"UPDATE records SET {assigns} WHERE id = ?",
@@ -541,13 +549,9 @@ class SqliteRecordRepository(RecordRepository):
 
         每筆額外帶 `deleted_note`(例 DEL:2026/11/16)與 `deleted_at_text` 屬性供畫面顯示。
         """
-        conn = self._open()
-        try:
-            rows = conn.execute(
-                "SELECT * FROM records WHERE deleted = 1 "
-                "ORDER BY deleted_at DESC, id DESC").fetchall()
-        finally:
-            conn.close()
+        rows = self._run_read(lambda conn: conn.execute(
+            "SELECT * FROM records WHERE deleted = 1 "
+            "ORDER BY deleted_at DESC, id DESC").fetchall())
         out = []
         for r in rows:
             rec = row_to_record(r)

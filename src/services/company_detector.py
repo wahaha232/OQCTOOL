@@ -17,6 +17,9 @@ CompanyDetector
 """
 
 
+import unicodedata
+
+
 # ============================ 集中管理之公司規則 ============================
 # 出通單號「英文字前綴」對應之公司。
 COMPANY_RULES: dict[str, str] = {
@@ -76,7 +79,7 @@ def analyze(document_number: str | None) -> CompanyDetectionResult:
           + 有前綴但不在 COMPANY_RULES 中       → unknown(None)
           + 空白                              → empty
     """
-    raw = (document_number or "").strip()
+    raw = unicodedata.normalize("NFKC", str(document_number or "")).strip()
     if not raw:
         return CompanyDetectionResult(None, None, "empty")
 
@@ -103,6 +106,4 @@ def analyze(document_number: str | None) -> CompanyDetectionResult:
 
 def get_detect_company(document_number: str | None) -> str | None:
     """回傳已知公司名；無法判別時(未知前綴 / 空白)回 None。"""
-    if not (document_number or "").strip():
-        return None
     return analyze(document_number).company

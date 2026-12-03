@@ -94,7 +94,7 @@ def row_values(row: ExportRow, include_deleted: bool) -> list:
         _created_cell(rec),
     ]
     if include_deleted:
-        values.append((row.deleted_note or ("DEL" if row.deleted else "")) or None)
+        values.append((row.deleted_note or ("DEL:" if row.deleted else "")) or None)
     return values
 
 
@@ -126,12 +126,20 @@ def export_records(path: str, rows: list[ExportRow],
             cell.number_format = DATETIME_FORMAT
     ws.freeze_panes = "A2"
     folder = os.path.dirname(os.path.abspath(path))
-    tmp = os.path.join(folder, f"~{os.path.basename(path)}.exporting")
+    os.makedirs(folder, exist_ok=True)
+    import tempfile
+    fd, tmp = tempfile.mkstemp(dir=folder, prefix="~oqc_", suffix=".xlsx")
+    os.close(fd)
     try:
         helpers.neutralize_excel_formulas(wb)      # 防公式注入
         wb.save(tmp)
+        wb.close()
         os.replace(tmp, path)
     finally:
+        try:
+            wb.close()
+        except Exception:
+            pass
         if os.path.exists(tmp):
             try:
                 os.remove(tmp)

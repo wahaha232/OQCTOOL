@@ -64,7 +64,12 @@ class RestoreDialog(QDialog):
         self.load()
 
     def load(self) -> None:
-        self.backups = db_restore.list_backups(self.db_path)
+        try:
+            self.backups = db_restore.list_backups(self.db_path)
+        except Exception as exc:
+            log.error("列出備份失敗: %s", exc, exc_info=True)
+            self.backups = []
+            QMessageBox.warning(self, "無法讀取備份清單", f"讀取備份資料夾失敗：{exc}")
         self.table.setRowCount(len(self.backups))
         for i, b in enumerate(self.backups):
             vals = [b.time.strftime("%Y/%m/%d %H:%M:%S") if b.time else "—",

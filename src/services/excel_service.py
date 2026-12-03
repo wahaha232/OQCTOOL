@@ -69,6 +69,8 @@ class ExcelService:
     def load(self, sheet_name: str | None = None):
         if not os.path.exists(self.file_path):
             raise FileNotFoundError(f"找不到 Excel 檔：{self.file_path}")
+        if self.workbook is not None:
+            self.close()
         if sheet_name:
             self.sheet_name = sheet_name
         self.workbook = openpyxl.load_workbook(self.file_path, data_only=False)
@@ -81,17 +83,36 @@ class ExcelService:
         self.header_row = self._find_header_row()
         self._locate_columns()
 
-    def sheet_names(self) -> list[str]:
-        if self.workbook is None:
-            self.load()
-        return list(self.workbook.sheetnames)
+    @staticmethod
+    def parse_month_cell(value) -> int:
+        """解析月份儲存格（支援 int、整數型 float 如 9.0、與對應字串）；無效回 0。"""
+        if value is None or isinstance(value, bool):
+            return 0
+        if isinstance(value, int):
+            return value if 1 <= value <= 12 else (value if value > 0 else 0)
+        if isinstance(value, float):
+            if value.is_integer() and value > 0:
+                return int(value)
+            return 0
+        s = str(value).strip()
+        if not s:
+            return 0
+        try:
+            v = int(s)
+            return v if v > 0 else 0
+        except ValueError:
+            try:
+                f = float(s)
+                if f.is_integer() and f > 0:
+                    return int(f)
+            except ValueError:
+                pass
+            return 0
 
     @staticmethod
-    def _match_field(val: str, found: dict | None = None) -> str | None:
+    def _match_field(val: str) -> str | None:
         """表頭文字 → 欄位名稱(與 _locate_columns 共用 FIELD_HEADER_CANDIDATES)。"""
         for field, cands in FIELD_HEADER_CANDIDATES.items():
-            if found is not None and field in found:
-                continue
             for cand in cands:
                 if val == cand or val.startswith(cand):
                     return field
@@ -213,7 +234,8 @@ class ExcelService:
             # 未更新 last_*，其後空白列會沿用到「刪除列之前」的值。改為先算
             # 出日期/月份並更新 last_*，最後才決定是否跳過(不輸出)。
             mark_raw = ws.cell(row=r, column=c_del).value if c_del else None
-            is_deleted = mark_raw is not None and str(mark_raw).strip().startswith("DEL:")
+            mark_str = str(mark_raw).strip() if mark_raw is not None else ""
+            is_deleted = mark_str == "DEL" or mark_str.startswith("DEL:")
             cells = {
                 "date": ws.cell(row=r, column=c_date).value if c_date else None,
                 "customer": ws.cell(row=r, column=c_cust).value if c_cust else None,
@@ -232,12 +254,7 @@ class ExcelService:
 
             # -- 月份 --
             month_raw = ws.cell(row=r, column=c_month).value if c_month else None
-            month_int = 0
-            if month_raw not in (None, ""):
-                try:
-                    month_int = int(str(month_raw).strip())
-                except (TypeError, ValueError):
-                    month_int = 0
+            month_int = self.parse_month_cell(month_raw)
 
             # 記憶體中沿用前一個有效月份/日期（§25）
             eff_date = parsed if parsed is not None else last_date

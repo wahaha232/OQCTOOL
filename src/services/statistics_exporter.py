@@ -85,9 +85,7 @@ def build_snapshot(service: StatisticsService, period_key: str,
     bx = s.box_count_by_shipment()
     cmp = s.compare_previous(prev_start, prev_end)
     extra, _dates = helpers.find_out_of_window_dates(s.all_records, s.today)
-    variants = {info["display"]: list(info["variants"])
-                for info in s.customer_aliases.values()
-                if len(info["variants"]) > 1}
+    variants = dict(s.merged_customer_groups())
     return StatsSnapshot(
         period_key=period_key,
         period_text=s.period_text,
@@ -118,6 +116,10 @@ def default_filename(snap: StatsSnapshot, today: date | None = None) -> str:
     """
     if snap.start is not None and snap.end is not None:
         return f"OQC統計_{snap.start:%Y%m%d}_{snap.end:%Y%m%d}.xlsx"
+    if snap.start is not None:
+        return f"OQC統計_{snap.start:%Y%m%d}起.xlsx"
+    if snap.end is not None:
+        return f"OQC統計_至{snap.end:%Y%m%d}.xlsx"
     t = today or date.today()
     return f"OQC統計_全部期間_{t:%Y%m%d}.xlsx"
 
@@ -159,7 +161,7 @@ def _header(ws, row: int, headers):
 
 
 def _num(cell):
-    if isinstance(cell.value, (int, float)):
+    if isinstance(cell.value, (int, float)) and not isinstance(cell.value, bool):
         cell.number_format = NUMBER_FORMAT
 
 
@@ -194,8 +196,9 @@ def _write_overview(ws, snap: StatsSnapshot, exported_at: datetime):
         if c is None:
             return [name, value, None, None, None, note]
         pct = None if c["pct"] is None else c["pct"] / 100.0
-        if c["pct"] is None and not note:
-            note = "上一期為 0，不計算百分比"
+        if c["pct"] is None:
+            zero_note = "上一期為 0，不計算百分比"
+            note = f"{note}；{zero_note}" if note else zero_note
         return [name, value, c["prev"], c["diff"], pct, note]
 
     rows = [
@@ -263,10 +266,12 @@ def write_workbook(path: str, snap: StatsSnapshot,
     _write_table(ws, ["報告類型", "件數"], rows)
 
     ws = wb.create_sheet(SHEET_NAMES[5])
-    tr = snap.transport
-    rows = [("AIR", tr["AIR"]["count"], tr["AIR"]["box"]),
-            ("BOAT", tr["BOAT"]["count"], tr["BOAT"]["box"]),
-            ("未填運送方式", tr["未填"], None)]
+    tr = snap.transport or {}
+    air = tr.get("AIR") or {}
+    boat = tr.get("BOAT") or {}
+    rows = [("AIR", air.get("count", 0), air.get("box", 0)),
+            ("BOAT", boat.get("count", 0), boat.get("box", 0)),
+            ("未填運送方式", tr.get("未填", 0), None)]
     _write_table(ws, ["出口運送方式", "件數", "箱數"], rows)
     ws.cell(row=len(rows) + 3, column=1,
             value="只計出口紀錄；箱數同一天同客戶＋同併箱代號只算 1 箱。")
@@ -278,12 +283,20 @@ def write_workbook(path: str, snap: StatsSnapshot,
     wb[SHEET_NAMES[0]].column_dimensions["F"].width = 48
 
     folder = os.path.dirname(os.path.abspath(path))
-    tmp = os.path.join(folder, f"~{os.path.basename(path)}.exporting")
+    os.makedirs(folder, exist_ok=True)
+    import tempfile
+    fd, tmp = tempfile.mkstemp(dir=folder, prefix="~oqc_", suffix=".xlsx")
+    os.close(fd)
     try:
         helpers.neutralize_excel_formulas(wb)      # 防公式注入
         wb.save(tmp)
+        wb.close()
         os.replace(tmp, path)
     finally:
+        try:
+            wb.close()
+        except Exception:
+            pass
         if os.path.exists(tmp):
             try:
                 os.remove(tmp)

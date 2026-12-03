@@ -302,8 +302,11 @@ class SettingsPage(QWidget):
 
     def open_keyword_manager(self):
         dlg = KeywordManagerDialog(self.context.settings, self)
-        if dlg.exec():
-            self._refresh_keyword_status()
+        try:
+            if dlg.exec():
+                self._refresh_keyword_status()
+        finally:
+            dlg.deleteLater()
 
     # ------------------------------------------------------------------ #
     # 資料庫位置 / 建立 / 匯入
@@ -379,7 +382,8 @@ class SettingsPage(QWidget):
             return False
         # 第一次使用預設位置時，把路徑寫進設定，之後不受預設位置變動影響
         if not ctx.settings.get("db_file"):
-            ctx.set_db_path(ctx.db_path)
+            if not ctx.set_db_path(ctx.db_path):
+                self._save_failed()
         self.reload_all()
         return True
 

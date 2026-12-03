@@ -7,7 +7,8 @@
   ├─ StorageReadError          讀取/開啟資料來源失敗(新增/修改前的讀取階段)
   ├─ StorageLockedError        資料來源被鎖定或無法寫入
   ├─ RecordConflictError       紀錄已不存在或已變動，無法安全寫入(UI 應重新載入)
-  └─ DuplicateDocumentError    出通單號重複(UI 詢問使用者是否仍要儲存)
+  ├─ DuplicateDocumentError    出通單號重複(UI 詢問使用者是否仍要儲存)
+  └─ BackupFailedError         寫入前整檔備份失敗(中止寫入)
 
 (2026/11：Excel 寫入相關的例外類別已隨 Excel 寫入功能一併移除。)
 """
@@ -19,10 +20,7 @@ class StorageError(Exception):
 
 
 class StorageReadError(StorageError):
-    """寫入前讀取資料來源失敗(例如找不到檔案、檔案毀損)。
-
-    訊息即原始錯誤訊息，UI 沿用原本「無法讀取 Excel：…」「讀取失敗：…」的文字。
-    """
+    """讀取資料來源失敗(例如找不到檔案、檔案毀損、資料庫版本過新)。"""
 
 
 class StorageLockedError(StorageError):

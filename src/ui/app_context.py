@@ -37,13 +37,45 @@ class AppContext:
     # 設定
     # ------------------------------------------------------------------ #
     def set_db_path(self, path: str) -> bool:
-        """改用指定的資料庫並寫入設定；回傳是否存檔成功(失敗時不切換)。"""
+        """改用指定的資料庫並寫入設定；回傳是否存檔成功(失敗時不切換)。
+
+        若主程式持有單實例鎖且切換到不同資料庫，會先對新路徑取得鎖再釋放舊鎖，
+        避免兩個視窗透過中途切換同時操作同一份資料庫。
+        """
         path = os.path.abspath(path)
+        new_lock = None
+        app = None
+        old_lock = None
+        if os.path.normcase(path) != os.path.normcase(os.path.abspath(self.db_path or "")):
+            try:
+                from PySide6.QtWidgets import QApplication
+                app = QApplication.instance()
+                old_lock = getattr(app, "_oqc_instance_lock", None) if app is not None else None
+            except Exception:
+                old_lock = None
+            if old_lock is not None:
+                from src.utils.single_instance import acquire
+                new_lock = acquire(path)
+                if new_lock is None:
+                    self.last_error = "目標資料庫已被另一個程式視窗開啟，無法切換。"
+                    return False
+
         old = self.settings.get("db_file")
         self.settings.set("db_file", path)
         if not self.settings.save(force=True):
             self.settings.set("db_file", old)
+            if new_lock is not None:
+                try:
+                    new_lock.unlock()
+                except Exception:
+                    pass
             return False
+        if new_lock is not None and app is not None:
+            try:
+                old_lock.unlock()
+            except Exception:
+                pass
+            app._oqc_instance_lock = new_lock
         self.db_path = path
         return True
 
@@ -74,8 +106,15 @@ class AppContext:
             return None
 
     def needs_import(self) -> bool:
-        """首次啟動判斷：資料庫不存在或是空的 → 引導使用者匯入/建立。"""
-        return not self.record_count()
+        """首次啟動判斷：資料庫不存在或是空的 → 引導使用者匯入/建立。
+
+        若資料庫檔案存在但無法讀取（損毀／版本過新），record_count() 回 None，
+        此時不視為需要首次匯入，避免誤導使用者覆寫損毀的資料庫。
+        """
+        cnt = self.record_count()
+        if cnt is None:
+            return not self.has_database()
+        return cnt == 0
 
     def create_empty_database(self) -> None:
         """在目前 db_path 建立空白資料庫(已存在時只檢查結構)。"""

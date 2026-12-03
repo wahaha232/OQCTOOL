@@ -60,37 +60,48 @@ def to_int_number(value, default: int = 0) -> int:
         return default
     # 修正(2026/10)：像「1200 箱」這種「數字+單位」先前直接 int(float()) 失敗
     # 而回 0，編輯後該欄會被清空。改為擷取字串中第一段數字。
-    # 另支援 K/KK 單位：'2K'→2000、'1.5K'→1500、'3KK'→3000000
-    # (先前只取第一段數字，會把 '2K' 讀成 2、'1.5K' 讀成 1)。
-    upper = text.upper()
-    mult = 1
-    if upper.endswith("KK"):
-        mult, text = 1_000_000, text[:-2]
-    elif upper.endswith("K"):
-        mult, text = 1_000, text[:-1]
-    m = re.search(r"[-+]?\d+(?:\.\d+)?", text)
+    # 另支援 K/KK 單位：'2K'→2000、'1.5K'→1500、'3KK'→3000000、'２Ｋ'→2000、'2K 箱'→2000；
+    # 並避免把 '100 PACK'、'1200 OK' 尾端的 K 誤乘 1000，或把 'BOX-10' 誤讀為 -10。
+    norm = unicodedata.normalize("NFKC", text)
+    m = re.search(
+        r"(?:(?<=^)|(?<=[\s:：,，(（]))([-+]?\d+(?:\.\d+)?)\s*(KK|K)?(?![A-Za-z])",
+        norm, re.IGNORECASE)
+    if not m:
+        m = re.search(
+            r"(\d+(?:\.\d+)?)\s*(KK|K)?(?![A-Za-z])", norm, re.IGNORECASE)
     if not m:
         return default
+    unit = (m.group(2) or "").upper()
+    mult = 1_000_000 if unit == "KK" else (1_000 if unit == "K" else 1)
     try:
-        return int(round(float(m.group()) * mult))
+        return int(round(float(m.group(1)) * mult))
     except (TypeError, ValueError, OverflowError):
         return default
 
 
 def neutralize_excel_formulas(workbook) -> int:
-    """匯出前把「看起來像公式」的文字一律存成純文字(v1.10.2，防公式注入)。
+    """匯出前把「看起來像公式」的文字一律存成純文字(防公式注入)。
 
-    openpyxl 會把以「=」開頭的字串當成公式寫入(其他開頭如 + - @ 會照文字存)；
-    客戶名稱等欄位可自由輸入，若內容以「=」開頭，Excel 開啟時會被執行。
-    本程式的匯出不寫任何公式，所以所有公式型儲存格都改回文字。回傳改了幾格。
+    本程式的匯出不寫任何公式；凡公式型儲存格，或以 = / + / - / @ 開頭的字串儲存格，
+    一律改為純文字並加上 quotePrefix=True（Excel 顯示無單引號，雙擊編輯也不會變公式）。
+    回傳改了幾格。
     """
     changed = 0
     for ws in workbook.worksheets:
         for row in ws.iter_rows():
             for cell in row:
-                if cell.data_type == "f":
+                val = cell.value
+                is_formula_cell = cell.data_type == "f"
+                is_risky_text = (
+                    isinstance(val, str)
+                    and val.lstrip().startswith(("=", "+", "-", "@"))
+                )
+                if is_formula_cell:
                     cell.data_type = "s"
+                    cell.quotePrefix = True
                     changed += 1
+                elif is_risky_text and not cell.quotePrefix:
+                    cell.quotePrefix = True
     return changed
 
 
@@ -123,39 +134,30 @@ def format_qty(value, blank_zero: bool = False) -> str:
     - 字串容錯：``"2,000"``(千分位)、``"2000 箱"`` 等常見誤輸入。
     - **只影響顯示**：Excel 與統計一律使用原始整數，切勿把本函式結果寫回資料。
     """
-    try:
-        n = int(value or 0)
-    except (TypeError, ValueError):
-        n = to_int_number(value, 0)
+    if isinstance(value, bool):
+        n = 0
+    else:
+        try:
+            n = int(value or 0)
+        except (TypeError, ValueError, OverflowError):
+            n = to_int_number(value, 0)
     if n == 0 and blank_zero:
         return ""
     sign = "-" if n < 0 else ""
     a = abs(n)
 
-    def _trim(x) -> str:
-        """原樣輸出數值，只去掉小數尾端多餘的 0；**絕不四捨五入**。
-
-        整數一律走整數除法(不經過 float，不會有浮點誤差)，
-        整數位以下的餘數直接以字串接上，位數完整保留：
-        1777/1000 → ``1.777``、2000/1000 → ``2``、1234567/1e6 → ``1.234567``。
-        """
-        if isinstance(x, int):
-            return str(x)
-        text = repr(float(x))
-        if "e" in text or "E" in text:      # 超大數值的科學記號 → 改回普通小數
-            text = f"{x:f}".rstrip("0").rstrip(".")
-        elif "." in text:
-            text = text.rstrip("0").rstrip(".")
-        return text or "0"
-
-    def _scaled(a: int, unit: int) -> str:
-        """整數倍時走整數除法(精確)，否則才用浮點除法；兩者皆不進位。"""
-        return _trim(a // unit) if a % unit == 0 else _trim(a / unit)
+    def _scaled(a: int, unit: int, width: int) -> str:
+        """純整數除法與字串補零去尾零，完全不經 float、絕不四捨五入。"""
+        q, r = divmod(a, unit)
+        if r == 0:
+            return str(q)
+        frac = f"{r:0{width}d}".rstrip("0")
+        return f"{q}.{frac}"
 
     if a >= 1_000_000:
-        return f"{sign}{_scaled(a, 1_000_000)}KK"
+        return f"{sign}{_scaled(a, 1_000_000, 6)}KK"
     if a >= 1_000:
-        return f"{sign}{_scaled(a, 1_000)}K"
+        return f"{sign}{_scaled(a, 1_000, 3)}K"
     if a == 0:
         return "0"
     # 不足 1,000：以 0.xxxK 呈現(600→0.6K、450→0.45K、9→0.009K)。
@@ -218,14 +220,8 @@ def _merged_key(record):
     if not code:
         return None
     cust = customer_group_key(getattr(record, "customer", ""))
-    d = getattr(record, "date", None)
-    if d is None:
-        dkey = ""
-    else:
-        try:
-            dkey = d.date().isoformat()
-        except AttributeError:
-            dkey = d.isoformat()
+    d = record_date(record)
+    dkey = d.isoformat() if d is not None else ""
     return (cust, dkey, code)
 
 
@@ -248,18 +244,18 @@ def effective_box_count(records) -> int:
 
 
 def effective_box_count_by_shipment(records) -> dict:
-    """依「出口／國內」計算併箱去重後的箱數。"""
+    """依「出口／國內」計算併箱去重後的箱數（各出貨別內獨立去重，不受列表順序影響）。"""
     out = {"出口": 0, "國內": 0}
     seen = set()
     for r in records or []:
-        sh = getattr(r, "shipment_type", "")
+        sh = clean_text(getattr(r, "shipment_type", ""))
         if sh not in out:
             continue
         key = _merged_key(r)
         if key is None:
             out[sh] += int(getattr(r, "box_count", 0) or 0)
-        elif key not in seen:
-            seen.add(key)
+        elif (sh, key) not in seen:
+            seen.add((sh, key))
             out[sh] += 1
     return out
 
@@ -281,6 +277,9 @@ def merged_box_conflict(records, record) -> str:
     target_id = getattr(record, "record_id", None)
     if not code or not cust:
         return ""
+    code_key = merged_code_key(code)
+    cust_key = customer_group_key(cust)
+    rec_day = record_date(record)
     for r in records or []:
         if r is record:
             continue
@@ -288,10 +287,14 @@ def merged_box_conflict(records, record) -> str:
             continue                          # 編輯資料庫紀錄 → 排除修改前的自己
         if target_row is not None and getattr(r, "excel_row", None) == target_row:
             continue                          # 編輯既有列 → 排除修改前的自己
-        if merged_code_key(getattr(r, "merged_box", "")) != merged_code_key(code):
+        if merged_code_key(getattr(r, "merged_box", "")) != code_key:
+            continue
+        # 與 _merged_key 一致：不同日期的併箱代號不算同一箱，不誤報衝突
+        r_day = record_date(r)
+        if rec_day is not None and r_day is not None and r_day != rec_day:
             continue
         rc = str(getattr(r, "customer", "") or "").strip()
-        if rc and customer_group_key(rc) != customer_group_key(cust):
+        if rc and customer_group_key(rc) != cust_key:
             return (f"併箱代號「{code}」已用於不同客戶（{rc}），\n"
                     f"此筆客戶為「{cust}」。不同客戶不會被算成同一箱。")
         rs = str(getattr(r, "shipment_type", "") or "").strip()
@@ -312,26 +315,30 @@ def box_display(box_count, merged_code) -> str:
 
 
 def report_value_to_text(excel_value) -> str:
-    """Excel 值 '1'/'2'/'1+2'(或數字 1) -> 顯示文字。"""
+    """Excel 值 '1'/'2'/'1+2'(或數字 1/1.0) -> 顯示文字。"""
     if excel_value is None:
         return ""
+    if isinstance(excel_value, float) and excel_value.is_integer():
+        excel_value = int(excel_value)
     v = str(excel_value).strip()
     # 容錯：'1' / '2' / '1+2'
-    return REPORT_VALUE_TO_TEXT.get(v, str(excel_value))
+    return REPORT_VALUE_TO_TEXT.get(v, v)
 
 
 def excel_date_to_datetime(value):
-    """把 openpyxl 常見型式轉為 datetime；字串在此統一交由 parse_ymd。"""
-    if value is None:
+    """把 openpyxl 常見型式轉為 datetime；字串在此統一交由 parse_date_string。"""
+    if value is None or isinstance(value, bool):
         return None
     if isinstance(value, datetime):
         return value
     if isinstance(value, date):
         return datetime(value.year, value.month, value.day)
     if isinstance(value, (int, float)):
+        if value < 1:
+            return None
         # Excel 序列日期(欄若為日期格式會載入為 datetime，此為備援)
         try:
-            return datetime(1899, 12, 30) + _timedelta_days(value)
+            return datetime(1899, 12, 30) + timedelta(days=value)
         except (OverflowError, ValueError):
             return None
     if isinstance(value, str):
@@ -339,13 +346,8 @@ def excel_date_to_datetime(value):
     return None
 
 
-def _timedelta_days(days):
-    from datetime import timedelta
-    return timedelta(days=days)
-
-
 def parse_datetime_string(text: str) -> datetime | None:
-    """支援 '2026/10/06 09:41:23'、'2026-10-06 09:41'、'2026/10/06' 等。
+    """支援 '2026/10/06 09:41:23'、'2026-10-06T09:41:23.123-05:00'、'2026/10/06' 等。
 
     與 parse_date_string 不同：**保留時分秒**(登錄時間需要精確到秒)。
     無法解析回 None。
@@ -353,24 +355,21 @@ def parse_datetime_string(text: str) -> datetime | None:
     s = (text or "").strip()
     if not s:
         return None
-    normalized = (s.replace("／", "/").replace(".", "/")
-                  .replace("-", "/").replace("T", " "))
-    parts = [p for p in normalized.split() if p]
-    date_part = parts[0] if parts else ""
-    time_part = ""
-    if len(parts) > 1:
-        time_part = parts[-1]
-        # 去掉時區尾碼 / 毫秒
-        time_part = time_part.split("+")[0].split("Z")[0]
-        if "." in time_part:
-            time_part = time_part.split(".")[0]
+    # 先以空白或 T/t 拆開日期與時間，僅對日期段正規化 . 與 -（避免破壞毫秒與負時區）
+    split_parts = re.split(r"[\sTt]+", s, maxsplit=1)
+    date_part = split_parts[0]
+    time_raw = split_parts[1].strip() if len(split_parts) > 1 else ""
     if not date_part:
         return None
     parsed = parse_date_string(date_part)
     if parsed is None:
         return None
-    if not time_part:
+    if not time_raw:
         return parsed
+    m = re.match(r"(\d{1,2}:\d{2}(?::\d{2})?)", time_raw)
+    if not m:
+        return parsed
+    time_part = m.group(1)
     for fmt in ("%H:%M:%S", "%H:%M"):
         try:
             t = datetime.strptime(time_part, fmt)
@@ -399,9 +398,8 @@ def parse_date_string(text: str) -> datetime | None:
          .replace("／", "-").replace(".", "-"))
     if not s:
         return None
-    digits = "".join(ch for ch in s if ch.isdigit())
-    # 先取開頭日期部分(去掉時間)
-    head = s.split(" ")[0]
+    # 先取開頭日期部分(去掉空白或 T 之後的時間)
+    head = re.split(r"[\sTt]", s, maxsplit=1)[0]
     candidates = [
         "%Y-%m-%d", "%Y-%m", "%Y%m%d",
         "%d-%m-%Y",          # 少數地區日/月/年，非預設，僅備援
@@ -412,12 +410,14 @@ def parse_date_string(text: str) -> datetime | None:
             return parsed
         except ValueError:
             continue
-    # 最後嘗試純數字 8 碼
-    if len(digits) == 8:
-        try:
-            return datetime.strptime(digits, "%Y%m%d")
-        except ValueError:
-            return None
+    # 最後嘗試純數字 8 碼（僅限日期段本身由數字與分隔符組成，避免任意字串誤判）
+    if re.fullmatch(r"[\d\-]+", head):
+        digits = "".join(ch for ch in head if ch.isdigit())
+        if len(digits) == 8:
+            try:
+                return datetime.strptime(digits, "%Y%m%d")
+            except ValueError:
+                return None
     return None
 
 

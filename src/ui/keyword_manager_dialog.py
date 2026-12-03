@@ -233,7 +233,8 @@ class KeywordManagerDialog(QDialog):
             self.table.setItem(i, 3, QTableWidgetItem(
                 kws.MATCH_LABELS.get(rule.get("match", ""), rule.get("match", ""))))
             self.table.setItem(i, 4, QTableWidgetItem(str(rule.get("reason", ""))))
-            self.table.item(i, 1).setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable)
+            for col in (1, 2, 3, 4):
+                self.table.item(i, col).setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable)
 
     def _sync_enabled_from_table(self):
         """把表格第一欄的核取狀態寫回 _rules。"""
@@ -248,14 +249,38 @@ class KeywordManagerDialog(QDialog):
             return row
         return None
 
+    @staticmethod
+    def _rule_dup_key(rule: dict) -> tuple:
+        kw = str(rule.get("keyword", "") or "").strip()
+        match = rule.get("match", kws.DEFAULT_MATCH)
+        kw_key = kw.casefold() if match in ("exact_ci", "contains_ci") else kw
+        return (rule.get("scope"), kw_key, match)
+
+    def _has_duplicate(self, rule: dict, exclude_idx: int | None = None) -> bool:
+        target = self._rule_dup_key(rule)
+        for i, r in enumerate(self._rules):
+            if exclude_idx is not None and i == exclude_idx:
+                continue
+            if self._rule_dup_key(r) == target:
+                return True
+        return False
+
     def _add(self):
         self._sync_enabled_from_table()
         dlg = _RuleEditDialog(kws.new_rule(), self)
-        if dlg.exec() == QDialog.Accepted:
-            rule = dlg.rule()
-            if rule:
-                self._rules.append(rule)
-                self._refresh()
+        try:
+            if dlg.exec() == QDialog.Accepted:
+                rule = dlg.rule()
+                if rule:
+                    if self._has_duplicate(rule):
+                        QMessageBox.information(
+                            self, "規則重複",
+                            f"清單中已存在相同的規則（{rule.get('scope')}：{rule.get('keyword')}）。")
+                        return
+                    self._rules.append(rule)
+                    self._refresh()
+        finally:
+            dlg.deleteLater()
 
     def _edit(self):
         idx = self._selected_index()
@@ -264,11 +289,19 @@ class KeywordManagerDialog(QDialog):
             return
         self._sync_enabled_from_table()
         dlg = _RuleEditDialog(self._rules[idx], self)
-        if dlg.exec() == QDialog.Accepted:
-            rule = dlg.rule()
-            if rule:
-                self._rules[idx] = rule
-                self._refresh()
+        try:
+            if dlg.exec() == QDialog.Accepted:
+                rule = dlg.rule()
+                if rule:
+                    if self._has_duplicate(rule, exclude_idx=idx):
+                        QMessageBox.information(
+                            self, "規則重複",
+                            f"清單中已存在相同的規則（{rule.get('scope')}：{rule.get('keyword')}）。")
+                        return
+                    self._rules[idx] = rule
+                    self._refresh()
+        finally:
+            dlg.deleteLater()
 
     def _delete(self):
         idx = self._selected_index()
@@ -314,12 +347,21 @@ def prompt_new_rule(parent, settings, scope: str, keyword: str,
                         match=match or kws.default_match_for(scope),
                         reason=reason)
     dlg = _RuleEditDialog(rule, parent)
-    if dlg.exec() != QDialog.Accepted:
-        return False
-    newrule = dlg.rule()
+    try:
+        if dlg.exec() != QDialog.Accepted:
+            return False
+        newrule = dlg.rule()
+    finally:
+        dlg.deleteLater()
     if not newrule:
         return False
     rules = kws.load_rules(settings)
+    dup_key = KeywordManagerDialog._rule_dup_key(newrule)
+    if any(KeywordManagerDialog._rule_dup_key(r) == dup_key for r in rules):
+        QMessageBox.information(
+            parent, "規則重複",
+            f"清單中已存在相同的規則（{newrule.get('scope')}：{newrule.get('keyword')}）。")
+        return False
     rules.append(newrule)
     if not kws.save_rules(settings, rules):
         QMessageBox.warning(parent, "儲存失敗",

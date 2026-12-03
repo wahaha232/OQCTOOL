@@ -8,9 +8,10 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QDialog,
-                               QDialogButtonBox, QFormLayout, QGroupBox,
-                               QHBoxLayout, QLineEdit, QMessageBox,
+from PySide6.QtCore import Qt
+from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QCompleter,
+                               QDialog, QDialogButtonBox, QFormLayout,
+                               QGroupBox, QHBoxLayout, QLineEdit, QMessageBox,
                                QRadioButton, QLabel)
 from PySide6.QtWidgets import QPushButton, QWidget
 
@@ -27,6 +28,9 @@ from src.ui.save_confirm import (confirm_before_save, duplicate_item,
                                  keyword_item, merged_box_item)
 from src.ui.widgets import NumberBox, SafeDateEdit
 from src.utils import helpers
+from src.utils.logger import get_logger
+
+log = get_logger("record_edit")
 
 
 class RecordEditDialog(QDialog):
@@ -34,8 +38,9 @@ class RecordEditDialog(QDialog):
         super().__init__(parent)
         self.record = record
         self.context = context
+        self.data_changed = False
         self.original_company = (record.company or record.legacy_company or "").strip()
-        self.original_doc = (record.document_number or "").strip().upper()
+        self.original_doc = helpers.clean_text(record.document_number, upper=True)
         self.pending_company = None
         # 載入時顯示的登錄時間文字(用來判斷使用者是否手動改過這一欄)。
         self._orig_created_text = ""
@@ -61,6 +66,13 @@ class RecordEditDialog(QDialog):
         form.addRow("", self.date_hint)
 
         self.customer_edit = QLineEdit()
+        customers = list(dict.fromkeys(
+            r.customer for r in (self.context.current_records or []) if r.customer))
+        if customers:
+            comp = QCompleter(customers, self)
+            comp.setCaseSensitivity(Qt.CaseInsensitive)
+            comp.setFilterMode(Qt.MatchContains)
+            self.customer_edit.setCompleter(comp)
         form.addRow("客戶名稱", self.customer_edit)
 
         self.quantity_edit = NumberBox(99_999_999)
@@ -236,8 +248,11 @@ class RecordEditDialog(QDialog):
         """即時提示存檔時登錄時間會怎麼寫入。"""
         if self._created_at_is_manual():
             self.created_at_hint.setText("儲存時將使用這裡輸入的時間")
-        elif self._keeps_original_created() and self.created_at_edit.text().strip():
-            self.created_at_hint.setText("儲存時保留原本的登錄時間")
+        elif self._keeps_original_created():
+            if self.created_at_edit.text().strip():
+                self.created_at_hint.setText("儲存時保留原本的登錄時間")
+            else:
+                self.created_at_hint.setText("已清空，儲存時將填入儲存當下時間")
         else:
             self.created_at_hint.setText("原本沒有登錄時間，儲存時會填入儲存當下時間")
 
@@ -290,6 +305,9 @@ class RecordEditDialog(QDialog):
                 if det.company and self.company_box.findText(det.company) >= 0:
                     self.company_box.setCurrentText(det.company)
                 self.company_box.setEnabled(False)
+            elif det.status == "unknown":
+                self.pending_company = None
+                self.company_box.setEnabled(False)
             else:
                 self.pending_company = None
                 self.company_box.setEnabled(True)
@@ -330,12 +348,13 @@ class RecordEditDialog(QDialog):
             rep = "電子"
         else:
             rep = ""
-        company = self.company_box.currentText().strip() or self.original_company
+        raw_comp = self.company_box.currentText().strip()
+        company = raw_comp if self.company_box.isEnabled() else (raw_comp or self.original_company)
         newrec = OQCRecord(month=d.month,
                          date=datetime(d.year, d.month, d.day),
                          customer=self.customer_edit.text().strip(),
                          company=company,
-                         document_number=self.doc_edit.text().strip().upper(),
+                         document_number=helpers.clean_text(self.doc_edit.text(), upper=True),
                          shipment_type=ship, report_type=rep,
                          quantity=self.quantity_edit.value(),
                          box_count=self.box_edit.value(),
@@ -385,7 +404,10 @@ class RecordEditDialog(QDialog):
             if reply != QMessageBox.Yes:
                 return
         # 驗證必填欄位／公司別(不需讀檔)：有錯誤直接擋下，不必先問確認。
-        result = vs.validate_for_save(newrec, is_new=False)
+        result = vs.validate_for_save(
+            newrec, is_new=False,
+            existing_company_override=(
+                self.original_company if not self.company_box.isEnabled() else None))
         if result.has_error:
             QMessageBox.warning(self, "無法儲存", result.error_text())
             return
@@ -405,6 +427,7 @@ class RecordEditDialog(QDialog):
             QMessageBox.warning(self, "暫時無法存檔", str(exc))
             return
         except Exception as exc:
+            log.error("編輯紀錄前置讀取失敗: %s", exc, exc_info=True)
             QMessageBox.warning(self, "讀取失敗", f"讀取失敗：{exc}")
             return
         items = [keyword_item(hits), merged_box_item(conflict)]
@@ -450,12 +473,15 @@ class RecordEditDialog(QDialog):
             # 紀錄已刪除或單號已不同 → 不覆蓋，重新載入
             QMessageBox.warning(self, exc.title, str(exc))
             self.context.reload()
+            self.data_changed = True
             return
         except Exception as exc:
+            log.error("更新紀錄失敗: %s", exc, exc_info=True)
             QMessageBox.critical(self, "儲存錯誤",
                                  f"更新失敗（輸入不會被清除）：\n{exc}")
             return
         self.context.reload()
+        self.data_changed = True
         QMessageBox.information(self, "完成", "✓ 紀錄已更新")
         self.accept()
 

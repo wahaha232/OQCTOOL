@@ -26,25 +26,33 @@ from datetime import datetime
 
 def _make_sample_excel(path: str) -> None:
     import openpyxl
+    now = datetime.now()
+    d1 = datetime(now.year, now.month, 1)
+    d2 = datetime(now.year, now.month, 2)
     wb = openpyxl.Workbook()
     ws = wb.active
     ws.title = "NEW"
     ws.append(["月份", "日期", "客戶名稱", "公司", "出通單號", "出口/國內",
                "報告類型(1紙本/2電子)", "數量", "箱數", "併箱", "運送方式",
                "登錄時間", "刪除註記"])
-    ws.append([10, datetime(2026, 10, 1), "客戶A", "力禾", "SCO-SELF-0001", "出口",
-               1, 1200, 2, None, "AIR", datetime(2026, 10, 1, 9, 0, 0), None])
+    ws.append([now.month, d1, "客戶A", "力禾", "SCO-SELF-0001", "出口",
+               1, 1200, 2, None, "AIR", d1.replace(hour=9), None])
     ws.append([None, None, "客戶B", "力垣", "LIP-SELF-0002", "國內",
                2, 500, 1, None, None, None, None])
-    ws.append([10, datetime(2026, 10, 2), "客戶C", "交邦", "KOH-SELF-0003", "出口",
-               1, 300, 1, None, "BOAT", None, "DEL:2026/10/02"])
+    ws.append([now.month, d2, "客戶C", "交邦", "KOH-SELF-0003", "出口",
+               1, 300, 1, None, "BOAT", None, f"DEL:{d2.strftime('%Y/%m/%d')}"])
     wb.save(path)
     wb.close()
 
 
 def run(folder: str) -> int:
+    import sys
     folder = os.path.abspath(folder)
-    os.makedirs(folder, exist_ok=True)
+    try:
+        os.makedirs(folder, exist_ok=True)
+    except OSError as exc:
+        print(f"無法建立測試資料夾 {folder}: {exc}", file=sys.stderr)
+        return 1
     result: dict = {"folder": folder, "steps": {}, "ok": False}
     steps = result["steps"]
 
@@ -52,8 +60,8 @@ def run(folder: str) -> int:
         steps[name] = {"ok": bool(cond), "detail": str(detail)}
         return bool(cond)
 
+    orig_patches: list[tuple[object, str, object]] = []
     try:
-        import sys
         if not getattr(sys, "frozen", False):
             # 原始碼執行可用 offscreen；打包版為瘦身未含 offscreen 外掛，
             # 改用一般平台但「不顯示任何視窗」(主視窗不 show、對話框全部攔截)。
@@ -64,22 +72,26 @@ def run(folder: str) -> int:
         from src.ui.app_context import AppContext
         from src.ui.main_window import MainWindow
 
+        def _patch(obj, attr: str, value) -> None:
+            orig_patches.append((obj, attr, getattr(obj, attr)))
+            setattr(obj, attr, value)
+
         def _no_tray(self):                    # 測試中不在系統匣放圖示
             self._tray_shown_once = True
             self._was_maximized = False
             self._tray_was_maximized = False
             self._tray = None
-        MainWindow._setup_system_tray = _no_tray
+        _patch(MainWindow, "_setup_system_tray", _no_tray)
         from src.utils.settings_manager import SettingsManager
         from src.version import __version__
 
         app = QApplication.instance() or QApplication([])
         # 測試中不跳出任何對話框
-        QMessageBox.information = staticmethod(lambda *a, **k: QMessageBox.Ok)
-        QMessageBox.warning = staticmethod(lambda *a, **k: QMessageBox.Ok)
-        QMessageBox.critical = staticmethod(lambda *a, **k: QMessageBox.Ok)
-        QMessageBox.question = staticmethod(lambda *a, **k: QMessageBox.Yes)
-        QMessageBox.exec = lambda self: 0
+        _patch(QMessageBox, "information", staticmethod(lambda *a, **k: QMessageBox.Ok))
+        _patch(QMessageBox, "warning", staticmethod(lambda *a, **k: QMessageBox.Ok))
+        _patch(QMessageBox, "critical", staticmethod(lambda *a, **k: QMessageBox.Ok))
+        _patch(QMessageBox, "question", staticmethod(lambda *a, **k: QMessageBox.Yes))
+        _patch(QMessageBox, "exec", lambda self: 0)
         result["version"] = __version__
 
         xlsx = os.path.join(folder, "sample.xlsx")
@@ -118,11 +130,15 @@ def run(folder: str) -> int:
         export = os.path.join(folder, "export.xlsx")
         n = win.records.export_to(export, include_deleted=True)
         import openpyxl
-        ws = openpyxl.load_workbook(export)["NEW"]
-        row2 = [c.value for c in ws[2]]
-        check("5_匯出", n == 4 and ws.max_row == 5
-              and isinstance(row2[1], datetime) and row2[7] == 1200
-              and ws.cell(row=1, column=13).value == "刪除註記", f"{n} 筆")
+        wb_exp = openpyxl.load_workbook(export)
+        try:
+            ws = wb_exp["NEW"]
+            row2 = [c.value for c in ws[2]]
+            check("5_匯出", n == 4 and ws.max_row == 5
+                  and isinstance(row2[1], datetime) and row2[7] == 1200
+                  and ws.cell(row=1, column=13).value == "刪除註記", f"{n} 筆")
+        finally:
+            wb_exp.close()
 
         # 6～8. 統計分析頁：切換期間＋匯出統計(v1.9.0)
         stats = win.stats
@@ -132,17 +148,22 @@ def run(folder: str) -> int:
             stats.set_period(key, save=False)
             seen[key] = int(stats.cards["month"].text())
         check("6_統計切換期間", seen["全部"] == len(ctx.current_records)
+              and seen["本月"] == len(ctx.current_records)
               and all(v <= seen["全部"] for v in seen.values()), seen)
         sx_path = stats.export_to(os.path.join(folder, "stats_all.xlsx"),
                                   quiet=True)
         wb = openpyxl.load_workbook(sx_path) if sx_path else None
-        ov = wb["總覽"] if wb else None
-        head = next((r for r in range(1, ov.max_row + 1)
-                     if ov.cell(r, 1).value == "項目"), 0) if ov else 0
-        total = ov.cell(head + 1, 2).value if head else None
-        check("7_匯出統計", bool(wb) and len(wb.sheetnames) == 6
-              and total == seen["全部"] and isinstance(total, int),
-              f"{wb.sheetnames if wb else None} 件數={total}")
+        try:
+            ov = wb["總覽"] if wb else None
+            head = next((r for r in range(1, ov.max_row + 1)
+                         if ov.cell(r, 1).value == "項目"), 0) if ov else 0
+            total = ov.cell(head + 1, 2).value if head else None
+            check("7_匯出統計", bool(wb) and len(wb.sheetnames) == 6
+                  and total == seen["全部"] and isinstance(total, int),
+                  f"{wb.sheetnames if wb else None} 件數={total}")
+        finally:
+            if wb is not None:
+                wb.close()
         stats.set_period("自訂", datetime(2001, 1, 1).date(),
                          datetime(2001, 1, 31).date(), save=False)
         empty = stats.export_to(os.path.join(folder, "stats_empty.xlsx"),
@@ -156,6 +177,7 @@ def run(folder: str) -> int:
         class _FakeEdit:                       # 只在測試資料夾的資料庫改客戶名
             def __init__(self, rec, context, parent=None):
                 self.rec, self.context = rec, context
+                self.data_changed = True
 
             def exec(self):
                 new = dataclasses.replace(self.rec, customer="客戶雙擊")
@@ -164,14 +186,18 @@ def run(folder: str) -> int:
                     expected_doc=self.rec.document_number, allow_duplicate=True)
                 self.context.reload()
                 return 1
+
+            def deleteLater(self):             # noqa: N802
+                pass
         _orig_edit = _edit_mod.RecordEditDialog
         _edit_mod.RecordEditDialog = _FakeEdit
         try:
             home = win.home
             win.switch_page(0)
             home.apply_quick_key("全部")
-            home.table.setCurrentCell(0, 0)
-            home.table.cellDoubleClicked.emit(0, 0)
+            if home.table.rowCount() > 0:
+                home.table.setCurrentCell(0, 0)
+                home.table.cellDoubleClicked.emit(0, 0)
         finally:
             _edit_mod.RecordEditDialog = _orig_edit
         check("9_雙擊編輯並同步", any(r.customer == "客戶雙擊"
@@ -186,15 +212,26 @@ def run(folder: str) -> int:
               rec_page.count_lbl.text())
         fx = os.path.join(folder, "export_filtered.xlsx")
         nf = rec_page.export_to(fx, only_filtered=True)
-        check("11_匯出篩選結果", nf == want and openpyxl.load_workbook(fx)["NEW"].max_row
-              == want + 1, f"{nf} 筆")
+        wb_f = openpyxl.load_workbook(fx)
+        try:
+            f_rows = wb_f["NEW"].max_row
+        finally:
+            wb_f.close()
+        check("11_匯出篩選結果", nf == want and f_rows == want + 1, f"{nf} 筆")
         rec_page.clear_filters()
         win.hide()
         app.processEvents()
         result["ok"] = all(s["ok"] for s in steps.values())
     except Exception:
         result["error"] = traceback.format_exc()
-    with open(os.path.join(folder, "self_test_result.json"), "w",
-              encoding="utf-8") as f:
-        json.dump(result, f, ensure_ascii=False, indent=2)
+    finally:
+        for obj, attr, orig in reversed(orig_patches):
+            setattr(obj, attr, orig)
+    try:
+        with open(os.path.join(folder, "self_test_result.json"), "w",
+                  encoding="utf-8") as f:
+            json.dump(result, f, ensure_ascii=False, indent=2)
+    except OSError as exc:
+        print(f"無法寫入自測結果: {exc}", file=sys.stderr)
+        return 1
     return 0 if result["ok"] else 1

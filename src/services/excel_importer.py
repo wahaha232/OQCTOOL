@@ -110,12 +110,8 @@ def build_flags(row: ParsedRow) -> tuple[list[str], str]:
             flags.append("date_had_time")
     if _blank(raw.get("month")):
         flags.append("month_blank")
-    else:
-        try:
-            if not int(str(raw.get("month")).strip()):
-                flags.append("month_unparsed")
-        except (TypeError, ValueError):
-            flags.append("month_unparsed")
+    elif not ExcelService.parse_month_cell(raw.get("month")):
+        flags.append("month_unparsed")
     if not rec.customer:
         flags.append("customer_blank")
     if not rec.company:
@@ -247,7 +243,7 @@ def import_excel(xlsx_path: str, sheet_name: str | None, db_path: str,
                                          or result.total_rows == len(rows)):
                 progress(result.total_rows, len(rows))
         conn.execute("COMMIT")
-    except Exception as exc:
+    except BaseException as exc:
         if conn is not None:
             try:
                 conn.execute("ROLLBACK")
@@ -256,7 +252,9 @@ def import_excel(xlsx_path: str, sheet_name: str | None, db_path: str,
             conn.close()
             conn = None
         _remove_db_files(db_path)
-        raise ExcelImportError(f"匯入失敗，已全部取消：{exc}") from exc
+        if isinstance(exc, Exception):
+            raise ExcelImportError(f"匯入失敗，已全部取消：{exc}") from exc
+        raise
     finally:
         if conn is not None:
             conn.close()
@@ -266,13 +264,8 @@ def import_excel(xlsx_path: str, sheet_name: str | None, db_path: str,
 
 
 def _remove_db_files(db_path: str) -> None:
-    for suffix in ("", "-journal", "-wal", "-shm"):
-        p = db_path + suffix
-        try:
-            if os.path.exists(p):
-                os.remove(p)
-        except OSError:
-            pass
+    from src.services.formal_import import remove_db_files
+    remove_db_files(db_path)
 
 
 # ---------------------------------------------------------------------- #
@@ -353,9 +346,10 @@ def verify_import(xlsx_path: str, sheet_name: str | None,
                   db_path: str) -> VerifyResult:
     """逐筆核對 Excel 與資料庫。
 
-    - 未刪除：Excel 用 ExcelService.read_all()(畫面現在讀到的)，資料庫用
-      SqliteRecordRepository.list_records()(切換後畫面會讀到的)，依來源列號配對。
-    - 已刪除：Excel 用 iter_parsed_rows(include_deleted=True)，資料庫直接查表。
+    - Excel 使用 read_excel_rows()（iter_parsed_rows(include_deleted=True)）
+      一次讀出未刪除與已刪除列。
+    - 資料庫未刪除列用 SqliteRecordRepository.list_records()，已刪除列直接查表，
+      兩者皆依來源列號配對核對。
     """
     result = VerifyResult()
     rows, _ = read_excel_rows(xlsx_path, sheet_name)
@@ -408,4 +402,10 @@ def verify_import(xlsx_path: str, sheet_name: str | None,
             continue
         compare_record(ex, sq.row_to_record(row), row["report_type_raw"], result)
         result.rows_compared += 1
+    if len(del_by_row) != len(deleted_rows):
+        result.diffs["已刪除來源列號重複"] += 1
+    extra_del = set(del_by_row) - {r.excel_row for r in excel_deleted}
+    if extra_del:
+        result.diffs["資料庫多出已刪除列"] += len(extra_del)
+        result.diff_rows.extend((r, "資料庫多出已刪除列") for r in sorted(extra_del))
     return result

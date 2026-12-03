@@ -37,8 +37,6 @@ StatisticsService
 from __future__ import annotations
 
 import calendar
-import re
-import unicodedata
 from collections import Counter
 from datetime import date, datetime, timedelta
 from typing import Iterable
@@ -50,8 +48,6 @@ from src.utils import helpers
 PERIOD_KEYS = ("本月", "上月", "本季", "今年", "全部")
 PERIOD_CUSTOM = "自訂"
 DEFAULT_PERIOD = "本月"
-
-_WS = re.compile(r"\s+")
 
 
 # ---------------------------------------------------------------------- #
@@ -143,7 +139,7 @@ def previous_period(key: str, start: date | None, end: date | None
 def compare_values(cur: int, prev: int) -> dict:
     """本期 vs 上一期：{"cur","prev","diff","pct"}；上一期為 0 時 pct=None(顯示「—」)。"""
     diff = int(cur) - int(prev)
-    pct = None if not prev else diff * 100.0 / prev
+    pct = None if not prev else diff * 100.0 / abs(prev)
     return {"cur": int(cur), "prev": int(prev), "diff": diff, "pct": pct}
 
 
@@ -165,6 +161,7 @@ def months_between(start: date, end: date) -> list[tuple[int, int]]:
 
 def format_period(start: date | None, end: date | None) -> str:
     """期間顯示文字，例「2026/11/01～2026/11/16」；全部期間回「全部期間」。"""
+    start, end = _as_date(start), _as_date(end)
     if start is None and end is None:
         return "全部期間"
     s = f"{start:%Y/%m/%d}" if start else "…"
@@ -209,7 +206,7 @@ class StatisticsService:
     def __init__(self, records: Iterable[OQCRecord], today: date | None = None):
         self.all_records = list(records)
         self.records = self.all_records          # 依期間篩選後的紀錄
-        self.today = today or date.today()
+        self.today = _as_date(today) or date.today()
         self.period_start: date | None = None
         self.period_end: date | None = None
         self._aliases: dict | None = None
@@ -221,9 +218,13 @@ class StatisticsService:
         """設定統計期間(含頭含尾)；兩者皆 None ＝全部期間(含無日期紀錄)。
 
         只給其中一端時視為單邊開放區間。期間內統計不含無日期的紀錄。
+        起訖顛倒時自動對調。
         """
-        self.period_start = _as_date(start)
-        self.period_end = _as_date(end)
+        s, e = _as_date(start), _as_date(end)
+        if s is not None and e is not None and s > e:
+            s, e = e, s
+        self.period_start = s
+        self.period_end = e
         self.records = self.filter_period(self.all_records,
                                           self.period_start, self.period_end)
         return self
@@ -259,7 +260,8 @@ class StatisticsService:
     # 相容舊呼叫端：以「今天所在月份」計算(不受期間影響)
     # ------------------------------------------------------------------ #
     def month_key(self, r: OQCRecord):
-        return (r.date.year, r.date.month) if r.date is not None else None
+        d = helpers.record_date(r)
+        return (d.year, d.month) if d is not None else None
 
     def this_month_records(self) -> int:
         t = self.today
@@ -269,13 +271,13 @@ class StatisticsService:
     def this_month_export(self) -> int:
         t = self.today
         return sum(1 for r in self.all_records
-                   if r.shipment_type == "出口"
+                   if helpers.clean_text(r.shipment_type) == "出口"
                    and self.month_key(r) == (t.year, t.month))
 
     def this_month_domestic(self) -> int:
         t = self.today
         return sum(1 for r in self.all_records
-                   if r.shipment_type == "國內"
+                   if helpers.clean_text(r.shipment_type) == "國內"
                    and self.month_key(r) == (t.year, t.month))
 
     # ------------------------------------------------------------------ #
@@ -296,19 +298,26 @@ class StatisticsService:
         return info["display"] if info else str(r.customer).strip()
 
     def merged_customer_groups(self) -> list[tuple[str, list[str]]]:
-        """期間內「寫法不同、已合併」的客戶組：[(顯示名, [寫法…]), …]。"""
-        keys = []
-        seen = set()
+        """期間內「寫法不同、已合併」的客戶組：[(顯示名, [期間內實際寫法…]), …]。"""
+        period_variants: dict[str, list[str]] = {}
+        period_seen: dict[str, set[str]] = {}
         for r in self.records:
-            k = customer_group_key(getattr(r, "customer", ""))
-            if k and k not in seen:
-                seen.add(k)
-                keys.append(k)
+            raw = str(getattr(r, "customer", "") or "").strip()
+            if not raw:
+                continue
+            k = customer_group_key(raw)
+            if not k:
+                continue
+            seen_set = period_seen.setdefault(k, set())
+            if raw not in seen_set:
+                seen_set.add(raw)
+                period_variants.setdefault(k, []).append(raw)
         out = []
-        for k in keys:
-            info = self.customer_aliases.get(k)
-            if info and len(info["variants"]) > 1:
-                out.append((info["display"], list(info["variants"])))
+        for k, variants in period_variants.items():
+            if len(variants) > 1:
+                info = self.customer_aliases.get(k)
+                display = info["display"] if info else variants[0]
+                out.append((display, variants))
         out.sort(key=lambda kv: kv[0])
         return out
 
@@ -342,9 +351,10 @@ class StatisticsService:
             if not name:
                 continue
             total[name] += 1
-            if r.shipment_type == "出口":
+            sh = helpers.clean_text(r.shipment_type)
+            if sh == "出口":
                 export[name] += 1
-            elif r.shipment_type == "國內":
+            elif sh == "國內":
                 domestic[name] += 1
         rows = [(name, cnt, export.get(name, 0), domestic.get(name, 0))
                 for name, cnt in _sorted_desc(total)]
@@ -352,7 +362,7 @@ class StatisticsService:
 
     def company_stats_by_shipment(self) -> list[tuple[str, int, int, int]]:
         """公司別統計(總數／出口／國內)；不截斷。"""
-        return self._name_by_shipment(lambda r: r.company)
+        return self._name_by_shipment(lambda r: helpers.clean_text(r.company))
 
     def customer_stats_by_shipment(self, top: int | None = 15
                                    ) -> list[tuple[str, int, int, int]]:
@@ -360,12 +370,14 @@ class StatisticsService:
         return self._name_by_shipment(self.customer_display, top=top)
 
     def shipment_stats(self) -> dict[str, int]:
-        c = Counter(r.shipment_type for r in self.records if r.shipment_type)
+        c = Counter(helpers.clean_text(r.shipment_type) for r in self.records
+                    if helpers.clean_text(r.shipment_type))
         return {"出口": c.get("出口", 0), "國內": c.get("國內", 0)}
 
     def report_stats(self) -> dict[str, int]:
         """報告類型統計：紙本 / 電子 / 紙本＋電子(半形「+」併入全形)。"""
-        c = Counter(r.report_type for r in self.records if r.report_type)
+        c = Counter(helpers.clean_text(r.report_type) for r in self.records
+                    if helpers.clean_text(r.report_type))
         return {
             "紙本": c.get("紙本", 0),
             "電子": c.get("電子", 0),
@@ -517,8 +529,8 @@ class StatisticsService:
         for (y, m) in months:
             rs = buckets[(y, m)]
             rows.append((f"{y}/{m:02d}", len(rs),
-                         sum(1 for r in rs if r.shipment_type == "出口"),
-                         sum(1 for r in rs if r.shipment_type == "國內"),
+                         sum(1 for r in rs if helpers.clean_text(r.shipment_type) == "出口"),
+                         sum(1 for r in rs if helpers.clean_text(r.shipment_type) == "國內"),
                          helpers.effective_box_count(rs),
                          sum(int(r.quantity or 0) for r in rs)))
         return rows
@@ -538,8 +550,8 @@ class StatisticsService:
             if name:
                 groups.setdefault(name, []).append(r)
         rows = [(name, len(rs),
-                 sum(1 for r in rs if r.shipment_type == "出口"),
-                 sum(1 for r in rs if r.shipment_type == "國內"),
+                 sum(1 for r in rs if helpers.clean_text(r.shipment_type) == "出口"),
+                 sum(1 for r in rs if helpers.clean_text(r.shipment_type) == "國內"),
                  helpers.effective_box_count(rs),
                  sum(int(r.quantity or 0) for r in rs))
                 for name, rs in groups.items()]
@@ -552,7 +564,7 @@ class StatisticsService:
 
     def company_summary(self):
         """公司別彙總(不截斷)。"""
-        return self._name_summary(lambda r: r.company)
+        return self._name_summary(lambda r: helpers.clean_text(r.company))
 
     # ------------------------------------------------------------------ #
     # 第 2 天：報告類型四項、運送方式
@@ -574,7 +586,7 @@ class StatisticsService:
         groups = {"AIR": [], "BOAT": []}
         missing = 0
         for r in self.records:
-            if r.shipment_type != "出口":
+            if helpers.clean_text(r.shipment_type) != "出口":
                 continue
             t = str(getattr(r, "transport", "") or "").strip().upper()
             if t in groups:

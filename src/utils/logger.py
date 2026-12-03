@@ -35,8 +35,26 @@ _LOG_FORMAT = "%(asctime)s | %(levelname)-7s | %(name)s | %(message)s"
 _LOG_DATEFMT = "%Y-%m-%d %H:%M:%S"
 
 
+def _prune_old_logs(log_dir: str, keep_days: int = 30) -> None:
+    """清理超過 keep_days 天的舊 app_*.log* 檔案，避免每次重啟產生的日誌檔無限累積。"""
+    import time
+    cutoff = time.time() - keep_days * 86400
+    try:
+        for entry in os.scandir(log_dir):
+            if not entry.is_file() or not entry.name.startswith("app_"):
+                continue
+            try:
+                if entry.stat().st_mtime < cutoff:
+                    os.remove(entry.path)
+            except OSError:
+                pass
+    except OSError:
+        pass
+
+
 def _build_handler(log_dir: str) -> logging.Handler:
     """建立一個「按日輪替」的檔案 handler（每次啟動僅建立一次）。"""
+    _prune_old_logs(log_dir, keep_days=30)
     today = datetime.now().strftime("%Y%m%d")
     log_file = os.path.join(log_dir, f"app_{today}.log")
     handler = TimedRotatingFileHandler(
@@ -59,8 +77,9 @@ def get_logger(name: str = "oqc", log_dir: str | None = None) -> logging.Logger:
         handler = _build_handler(target_dir)
         if _shared_handler is not None:
             for lg in list(logging.Logger.manager.loggerDict.values()):
-                if isinstance(lg, logging.Logger):
+                if isinstance(lg, logging.Logger) and _shared_handler in lg.handlers:
                     lg.removeHandler(_shared_handler)
+                    lg.addHandler(handler)
             _shared_handler.close()
         _shared_handler = handler
         _shared_handler_dir = target_dir

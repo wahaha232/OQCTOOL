@@ -61,31 +61,35 @@ def validate_for_save(record: OQCRecord,
     # ---------- 基本必填 ----------
     if not record.customer or not str(record.customer).strip():
         problems.append("請輸入客戶名稱")
-    if not record.date:
+    if helpers.record_date(record) is None:
         problems.append("請選擇有效日期")
-    if not record.shipment_type:
+    ship = helpers.clean_text(record.shipment_type)
+    if not ship:
         problems.append("請選擇出口／國內")
-    elif record.shipment_type not in helpers.SHIPMENT_TYPES:
+    elif ship not in helpers.SHIPMENT_TYPES:
         problems.append(f"出口／國內只能為 {'或'.join(helpers.SHIPMENT_TYPES)}")
 
-    doc = helpers.clean_text(record.document_number)
-    record.document_number = doc
+    doc = helpers.clean_text(record.document_number, upper=True)
     if not doc:
         problems.append("請輸入出通單號")
-    else:
-        # 出通單號一律大寫與去空白已於此處理
-        record.document_number = doc.upper()
-        doc = record.document_number
+
+    # ---------- 數值非負防呆 ----------
+    if (record.quantity or 0) < 0:
+        problems.append("數量不可為負數")
+    if (record.box_count or 0) < 0:
+        problems.append("箱數不可為負數")
 
     # ---------- 報告類型 (非必填) ----------
     # 並非每家客戶都要求隨貨附報告，故允許留空；僅在非空時做合法值檢查。
-    if record.report_type and record.report_type not in ("紙本", "電子", "紙本＋電子", "紙本+電子"):
-        problems.append("報告類型只能為 紙本／電子")
+    rep = helpers.clean_text(record.report_type)
+    if rep and rep not in ("紙本", "電子", "紙本＋電子", "紙本+電子"):
+        problems.append("報告類型只能為 紙本／電子／紙本＋電子")
 
     # ---------- 公司判別 ----------
     detection = cd.analyze(doc) if doc else cd.CompanyDetectionResult(None, None, "empty")
     result.company_status = detection.status
     chosen = helpers.clean_text(record.company)
+    resolved_company: str | None = None
 
     if not doc:
         # 出單號未輸入時已被要求；不重複報公司
@@ -94,35 +98,52 @@ def validate_for_save(record: OQCRecord,
         result.company = None
         if not is_new and allow_unknown_company:
             # 特殊編輯情境：保留既有值不重判
-            record.company = chosen or existing_company_override or ""
-            result.company = record.company
+            resolved_company = chosen or existing_company_override or ""
+            result.company = resolved_company
         else:
             problems.append(f"未知公司代碼 {detection.prefix}，無法判別公司，請退回修改")
     elif detection.status == "known":
         # 已知英文字前綴：公司別唯一且確定，一律以判別結果為準
-        record.company = detection.company
+        resolved_company = detection.company
         result.company = detection.company
     elif detection.status == "no_prefix":
+        candidates = cd.ALL_COMPANIES
         if is_new:
             # 新增：數字開頭／無英文字前綴(原始 fallback 為健略)，
             # 依決策容許使用者指定正確公司(如 220-26T4Axxxx → 力禾)，
             # 但必須屬於公司清單之一(UI 已帶入可修改)。
-            candidates = cd.ALL_COMPANIES
             if chosen not in candidates:
                 problems.append(
                     f"此出通單號無英文字前綴，請為其選擇公司別（{'、'.join(candidates)}）")
             else:
-                record.company = chosen
+                resolved_company = chosen
                 result.company = chosen
         else:
-            # 編輯既有列：保留該列之公司(不放棄舊資料、不強制重列)
-            record.company = chosen or existing_company_override or ""
-            result.company = record.company
+            # 編輯既有列：保留既有值豁免，但不可為空；若改為新公司須屬於公司清單
+            final_comp = chosen or helpers.clean_text(existing_company_override)
+            if not final_comp:
+                problems.append(
+                    f"此出通單號無英文字前綴，請為其選擇公司別（{'、'.join(candidates)}）")
+            elif chosen and chosen != helpers.clean_text(existing_company_override) \
+                    and chosen not in candidates:
+                problems.append(
+                    f"公司別無效，請選擇（{'、'.join(candidates)}）")
+            else:
+                resolved_company = final_comp
+                result.company = final_comp
+
+    # 僅在驗證無錯誤時回寫正規化欄位，避免驗證失敗就地汙染呼叫端物件
+    if not result.has_error:
+        record.document_number = doc
+        record.shipment_type = ship
+        record.report_type = rep
+        if resolved_company is not None:
+            record.company = resolved_company
 
     # ---------- 重複單號檢查 ----------
     if doc and existing_document_numbers:
-        dups = [d for d in existing_document_numbers if helpers.clean_text(d, upper=True) == doc]
-        if dups:
+        if any(helpers.clean_text(d, upper=True) == doc
+               for d in existing_document_numbers):
             result.warnings.append(f"出通單號 {doc} 已存在紀錄中，請確認是否重複登打")
 
     return result

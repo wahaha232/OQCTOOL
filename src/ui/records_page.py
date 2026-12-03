@@ -35,7 +35,7 @@ from src.services.record_repository import (DuplicateDocumentError,
                                             RecordConflictError,
                                             StorageLockedError)
 from src.ui.app_context import AppContext
-from src.ui.widgets import autosize, fill_row, setup_table
+from src.ui.widgets import SafeDateEdit, autosize, fill_row, setup_table
 from src.utils import helpers
 from src.utils.logger import get_logger
 
@@ -279,10 +279,8 @@ class RecordsPage(QWidget):
     # ------------------------------------------------------------------ #
     # 篩選
     # ------------------------------------------------------------------ #
-    def _make_blank_date(self, tip: str) -> QDateEdit:
-        de = QDateEdit()
-        de.setCalendarPopup(True)
-        de.setDisplayFormat("yyyy/MM/dd")
+    def _make_blank_date(self, tip: str) -> SafeDateEdit:
+        de = SafeDateEdit(plausible_range=False)
         de.setMinimumDate(_BLANK_QDATE)
         de.setSpecialValueText("不限")
         de.setDate(_BLANK_QDATE)
@@ -347,7 +345,7 @@ class RecordsPage(QWidget):
         即為最新資料。需要主動重新讀取請用 `reload_data()`(F5／「重新讀取」按鈕)。
         資料庫尚未建立時 current_records 為空，表格顯示 0 筆。
         """
-        if self.showing_deleted():
+        if self.showing_deleted() and self.isVisible():
             self._load_deleted()
         self.apply_filter()
 
@@ -418,8 +416,7 @@ class RecordsPage(QWidget):
             return
         self.context.reload()
         self._load_deleted()
-        self.apply_filter()
-        self._refresh_other_pages()
+        self._refresh_all_data_pages()
 
     def reload_data(self):
         """強制重新讀取資料庫後重繪，並更新 `context.current_records`。
@@ -440,7 +437,7 @@ class RecordsPage(QWidget):
             return
         if self.showing_deleted():
             self._load_deleted()
-        self.apply_filter()
+        self._refresh_all_data_pages()
 
     def _filtered_records(self):
         ctx = self.context
@@ -586,11 +583,13 @@ class RecordsPage(QWidget):
             return
         from src.ui.record_edit_dialog import RecordEditDialog
         dlg = RecordEditDialog(rec, self.context, parent=self)
-        dlg.exec()
-        # 不論存檔/取消都同步一次(衝突時對話框會先 reload)；
-        # apply_filter 會保留選取列與捲動位置。
-        self.refresh_data()
-        self._refresh_other_pages()
+        try:
+            dlg.exec()
+            changed = getattr(dlg, "data_changed", True)
+        finally:
+            dlg.deleteLater()
+        if changed:
+            self._refresh_all_data_pages()
 
     def delete_selected(self):
         rec = self._selected_record()
@@ -618,27 +617,30 @@ class RecordsPage(QWidget):
         except RecordConflictError as exc:
             QMessageBox.warning(self, exc.title, str(exc))
             self.context.reload()
-            self.refresh_data()          # 由 reload 更新快取後重繪(不重讀)
+            self._refresh_all_data_pages()
             return
         except Exception as exc:
             log.error("刪除失敗: %s", exc)
             QMessageBox.critical(self, "刪除錯誤", str(exc))
             return
         self.context.reload()          # 快取改由 reload 更新
-        self.refresh_data()            # 不重讀資料庫(方案 D)
-        self._refresh_other_pages()
+        self._refresh_all_data_pages()
         QMessageBox.information(self, "完成", "✓ 已刪除（標記為已刪除，原資料已保留）")
 
-    def _refresh_other_pages(self):
-        """寫入/刪除後請主視窗重繪其他頁面(首頁/統計)。"""
+    def _refresh_all_data_pages(self):
+        """寫入/刪除/重讀後統一刷新全部資料頁（無主視窗時僅刷新自己，避免重複重繪兩次）。"""
         win = self.window()
         fn = (getattr(win, "refresh_data_pages", None)
               or getattr(win, "refresh_all_pages", None))
-        if callable(fn):
+        if callable(fn) and win is not self:
             try:
                 fn()
             except Exception as exc:                # pragma: no cover
                 log.warning("刷新其他頁面失敗: %s", exc)
+        else:
+            self.refresh_data()
+
+    _refresh_other_pages = _refresh_all_data_pages
 
     def export_excel(self):
         """匯出 Excel：從資料庫讀取，產生新檔(不寫回任何既有 Excel)。"""
@@ -649,9 +651,12 @@ class RecordsPage(QWidget):
             return
         dlg = ExportOptionsDialog(len(self._rows), len(ctx.current_records), self,
                                   prefer_filtered=self.has_filters())
-        if not dlg.exec():
-            return
-        only_filtered, include_deleted = dlg.choice()
+        try:
+            if not dlg.exec():
+                return
+            only_filtered, include_deleted = dlg.choice()
+        finally:
+            dlg.deleteLater()
         path, _ = QFileDialog.getSaveFileName(
             self, "匯出紀錄", f"OQC匯出_{datetime.now():%Y%m%d}.xlsx",
             "Excel 檔案 (*.xlsx)")

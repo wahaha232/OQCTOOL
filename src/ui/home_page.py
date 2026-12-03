@@ -36,7 +36,7 @@ from PySide6.QtWidgets import (QDateEdit, QFrame, QGridLayout,
 from src.ui import icons
 from src.services.record_repository import StorageLockedError
 from src.ui.app_context import AppContext
-from src.ui.widgets import autosize, fill_row, setup_table
+from src.ui.widgets import SafeDateEdit, autosize, fill_row, setup_table
 from src.utils import helpers
 from src.utils.logger import get_logger
 
@@ -250,9 +250,7 @@ class HomePage(QWidget):
         row.setSpacing(8)
 
         row.addWidget(QLabel("讀取日期(結束日):"))
-        self.date_edit = QDateEdit()
-        self.date_edit.setCalendarPopup(True)
-        self.date_edit.setDisplayFormat("yyyy/MM/dd")
+        self.date_edit = SafeDateEdit(plausible_range=False)
         self.date_edit.setDate(QDate.currentDate())
         self.date_edit.setMinimumWidth(126)     # 避免 yyyy/MM/dd 被截斷
         self.date_edit.dateChanged.connect(self._on_date_changed)
@@ -262,7 +260,7 @@ class HomePage(QWidget):
         icons.set_icon(self.btn_refresh, "refresh", role="on_accent")
         self.btn_refresh.setObjectName("Primary")
         self.btn_refresh.setToolTip(
-            "重新讀取資料並切到今天（快捷鍵 F5 或 R）。")
+            "重新讀取資料並切到今天（快捷鍵 F5 或 Ctrl+R）。")
         self.btn_refresh.clicked.connect(self.refresh_today)
         row.addWidget(self.btn_refresh)
 
@@ -368,8 +366,8 @@ class HomePage(QWidget):
 
     def _install_shortcuts(self):
         QShortcut(QKeySequence("F5"), self).activated.connect(self.refresh_today)
-        # P1-6：少量實用快捷鍵(R 重新讀取、Ctrl+F 搜尋)
-        QShortcut(QKeySequence("R"), self).activated.connect(self.refresh_today)
+        # P1-6：少量實用快捷鍵(Ctrl+R 重新讀取、Ctrl+F 搜尋；改用 Ctrl+R 避免攔截搜尋框輸入 r/R)
+        QShortcut(QKeySequence("Ctrl+R"), self).activated.connect(self.refresh_today)
         QShortcut(QKeySequence("Ctrl+F"), self).activated.connect(
             self._focus_search)
         QShortcut(QKeySequence("Esc"), self).activated.connect(self._clear_search)
@@ -595,7 +593,8 @@ class HomePage(QWidget):
         try:
             return sorted(rows, key=self._sort_key(self._sort_col),
                           reverse=self._sort_desc)
-        except Exception:                    # pragma: no cover - 保險
+        except Exception as exc:             # pragma: no cover - 保險
+            log.warning("首頁排序失敗(欄 %s): %s", self._sort_col, exc)
             return list(rows)
 
     def on_sort_changed(self, col: int):
@@ -715,19 +714,33 @@ class HomePage(QWidget):
         self._sync_update_label()
 
     def refresh_today(self):
-        """刷新(F5/R)：重新讀取資料並切到今天(結束日＝系統今日、快捷＝今天)。
+        """刷新(F5/Ctrl+R)：重新讀取資料並切到今天(結束日＝系統今日、快捷＝今天)。
 
-        也就是刷新後看到的就是「今天的紀錄」與今日統計。
+        也就是刷新後看到的就是「今天的紀錄」與今日統計，並通知其他資料頁同步更新。
         """
         recs = self._read_all()
         if recs is None:
             return
         self._store_refresh_time()
         self._latest_date = self._latest_date_of(recs)
-        self._end_date = date.today()
+        self._today_marker = date.today()
+        self._end_date = self._today_marker
+        self._page = 0
         self._sync_date_edit(self._end_date)
         self._sync_range_edit(RANGE_TODAY)
         self._render(recs)
+        # 通知其他資料頁同步新讀取的 context.current_records（排除自己避免重複重繪）
+        win = self.window()
+        if win is not self and hasattr(win, "pages"):
+            from src.ui.settings_page import SettingsPage
+            for page in win.pages:
+                if page is self or isinstance(page, SettingsPage):
+                    continue
+                try:
+                    page.refresh_data()
+                except Exception as exc:
+                    log.warning("同步刷新其他頁面失敗 (%s): %s",
+                                type(page).__name__, exc)
         today_rows = helpers.filter_by_date_window(recs, self._end_date, 1)
         self._set_status(
             f"已刷新｜今天 {self._end_date.strftime('%Y/%m/%d')}"
@@ -847,16 +860,20 @@ class HomePage(QWidget):
         from src.ui.record_edit_dialog import RecordEditDialog
         scroll = self.table.verticalScrollBar().value()
         dlg = RecordEditDialog(rec, self.context, parent=self)
-        dlg.exec()
-        # 不論存檔/刪除/取消都同步一次(衝突時對話框會先 reload)
-        win = self.window()
-        fn = (getattr(win, "refresh_data_pages", None)
-              or getattr(win, "refresh_all_pages", None))
-        if callable(fn) and win is not self:
-            fn()
-        else:
-            self.refresh_data()
-        self._restore_row(rec.record_id, row, scroll)
+        try:
+            dlg.exec()
+            changed = getattr(dlg, "data_changed", True)
+        finally:
+            dlg.deleteLater()
+        if changed:
+            win = self.window()
+            fn = (getattr(win, "refresh_data_pages", None)
+                  or getattr(win, "refresh_all_pages", None))
+            if callable(fn) and win is not self:
+                fn()
+            else:
+                self.refresh_data()
+            self._restore_row(rec.record_id, row, scroll)
         return True
 
     def _restore_row(self, record_id, fallback_row: int, scroll: int):

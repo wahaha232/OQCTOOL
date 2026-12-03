@@ -105,6 +105,7 @@ class EntryPage(QWidget):
         today = QDate.currentDate()
         if today == self._today_marker:
             return
+        self.date_edit.apply_plausible_range()
         if self.date_edit.date() == self._today_marker:
             self.date_edit.setDate(today)
             log.info("已跨日，登打日期自動更新為 %s",
@@ -410,12 +411,13 @@ class EntryPage(QWidget):
     def _on_doc_changed(self, text):
         raw = text.strip()
         upper = raw.upper()
-        if raw != upper:
-            # 移除非首尾空白後轉大寫(保持游標)
+        if text != upper:
+            # 清除首尾空白並轉大寫（扣除被移除的前導空白以保持游標位置）
             cur = self.doc_edit.cursorPosition()
+            lead = len(text) - len(text.lstrip())
             self.doc_edit.blockSignals(True)
             self.doc_edit.setText(upper)
-            self.doc_edit.setCursorPosition(min(cur, len(upper)))
+            self.doc_edit.setCursorPosition(max(0, min(cur - lead, len(upper))))
             self.doc_edit.blockSignals(False)
 
         # 即時重複單號：防抖 300ms 後才比對(連續打字不重複計算)
@@ -644,14 +646,23 @@ class EntryPage(QWidget):
             self._sync_recent()
             return
         dlg = RecordEditDialog(rec, self.context, parent=self)
-        dlg.exec()
-        # 不論存檔/取消都同步一次(衝突時對話框會先 reload)，並保留選取列
-        self.refresh_data()
-        self._refresh_other_pages()
-        for i, r in enumerate(self._recent):
-            if r.record_id == rid:
-                self.recent_table.setCurrentCell(i, 0)
-                break
+        try:
+            dlg.exec()
+            changed = getattr(dlg, "data_changed", True)
+        finally:
+            dlg.deleteLater()
+        if changed:
+            win = self.window()
+            fn = (getattr(win, "refresh_data_pages", None)
+                  or getattr(win, "refresh_all_pages", None))
+            if callable(fn) and win is not self:
+                fn()
+            else:
+                self.refresh_data()
+            for i, r in enumerate(self._recent):
+                if r.record_id == rid:
+                    self.recent_table.setCurrentCell(i, 0)
+                    break
 
     def _prompt_rule(self, scope: str, keyword: str, match: str,
                      reason: str = "") -> bool:
@@ -782,7 +793,7 @@ class EntryPage(QWidget):
         """顯示延後的客戶名稱提醒；顯示後標記為已提醒，存檔時不再重複擋。"""
         hits = self._pending_reminder_hits
         self._pending_reminder_hits = []
-        if not hits:
+        if not hits or not self.isVisible():
             return
         if self._button_click_in_progress():
             # 計時器在按下滑鼠後才觸發：不跳提醒，讓該次點擊正常完成。
@@ -828,7 +839,7 @@ class EntryPage(QWidget):
                         merged_box=self.merged_box_edit.text().strip(),
                         transport=transport)
         # 登錄時間：按下儲存(或 Ctrl+S)的當下，精確到秒
-        rec.created_at = datetime.now()
+        rec.created_at = datetime.now().replace(microsecond=0)
         return rec
 
     def save_record(self):
@@ -842,12 +853,8 @@ class EntryPage(QWidget):
         rec = self._collect_record()
         det = cd.analyze(rec.document_number)
 
-        # 正常儲存要求「已知公司」(Test7：未知前綴拒絕儲存)
-        if not rec.document_number:
-            QMessageBox.warning(self, "無法儲存", "請輸入出通單號。")
-            return
         # 日期合理性(2026/09 修正)：年份打錯會讓首頁統計不到此筆，
-        # 因此存檔前先擋下並說明原因(不改動任何驗證規則，僅新增此檢查)。
+        # 因此存檔前先擋下並說明原因。
         if not helpers.is_plausible_date(rec.date):
             earliest, latest = helpers.plausible_date_window()
             QMessageBox.warning(
@@ -858,29 +865,11 @@ class EntryPage(QWidget):
                 "此類日期不會被首頁的日期區間統計列入，\n"
                 "請確認年份是否輸入正確後再儲存。")
             return
-        if det.status == "unknown":
-            QMessageBox.warning(self, "無法儲存",
-                                f"出通單號 {rec.document_number} 為未知公司代碼，"
-                                "無法判別公司，禁止儲存。\n請退回修改。")
-            return
-        if det.status == "empty":
-            QMessageBox.warning(self, "無法儲存", "請輸入出通單號。")
-            return
-        # 數字開頭／無前綴：使用者需自行(或沿用預設健略)選擇公司並寫入 rec
+        # 數字開頭／無前綴：帶入使用者於公司欄選定的值，統一交由 ValidationService 驗證
         if det.status == "no_prefix":
-            chosen = helpers.clean_text(self.company_display.text())
-            if chosen not in cd.ALL_COMPANIES:
-                QMessageBox.warning(
-                    self, "無法儲存",
-                    f"出通單號無英文字前綴，請為它設定正確的公司別。\n"
-                    f"可選：{'、'.join(cd.ALL_COMPANIES)}\n您目前輸入：{chosen or '(空白)'}")
-                return
-            rec.company = chosen
-
-        # known 前綴：統一以判別結果寫入(上述 no_prefix 已用使用者選定之 rec.company)
-        if det.status == "known":
-            rec.company = det.company or rec.company
-        rec.company = rec.company or (det.company or "")
+            rec.company = helpers.clean_text(self.company_display.text())
+        elif det.status == "known":
+            rec.company = det.company or ""
 
         # 驗證必填欄位／公司別(不需讀資料)：有錯誤直接擋下，不必先問確認。
         result = vs.validate_for_save(rec, is_new=True)

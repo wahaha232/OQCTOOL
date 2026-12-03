@@ -65,6 +65,11 @@ class BackupService:
         if not os.path.exists(self.source_path):
             log.warning("備份來源不存在: %s", self.source_path)
             return None
+        try:
+            os.makedirs(self.backup_dir, exist_ok=True)
+        except OSError as exc:
+            log.error("無法建立備份資料夾 %s: %s", self.backup_dir, exc)
+            return None
         stem, ext = self._name_stem, self._name_ext
         if label:
             stem = f"{stem}_{label}"
@@ -232,11 +237,12 @@ class SqliteBackupService(BackupService):
         finally:
             # v1.10.8：只要沒有成功換成正式檔名，一律清掉暫存檔(不遮蔽原本的例外)。
             if not done:
-                try:
-                    if os.path.exists(partial):
-                        os.remove(partial)
-                except OSError as exc:
-                    log.warning("無法刪除備份暫存檔 %s: %s", partial, exc)
+                for s in ("", "-journal", "-wal", "-shm"):
+                    try:
+                        if os.path.exists(partial + s):
+                            os.remove(partial + s)
+                    except OSError as exc:
+                        log.warning("無法刪除備份暫存檔 %s: %s", partial + s, exc)
 
     def latest_backup_time(self) -> datetime | None:
         files = self.list_backups()

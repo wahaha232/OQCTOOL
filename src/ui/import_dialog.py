@@ -21,6 +21,9 @@ from PySide6.QtWidgets import (QCheckBox, QDialog, QFileDialog, QFormLayout,
 
 from src.ui import icons
 from src.services import formal_import as fi
+from src.utils.logger import get_logger
+
+log = get_logger("import_dialog")
 
 
 class _ImportWorker(QObject):
@@ -40,6 +43,7 @@ class _ImportWorker(QObject):
                 xlsx, sheet, db, rebuild=rebuild,
                 progress=lambda p, t: self.progress.emit(int(p), str(t)))
         except Exception as exc:             # 前置條件不符／備份失敗／匯入失敗
+            log.error("匯入失敗: %s", exc, exc_info=True)
             self.failed.emit(str(exc))
             return
         self.finished.emit(out)
@@ -69,18 +73,18 @@ class ImportDialog(QDialog):
 
         form = QFormLayout()
         self.excel_edit = QLineEdit(excel_path)
-        btn_x = QPushButton("選擇…")
-        icons.set_icon(btn_x, "folder")
-        btn_x.clicked.connect(self._pick_excel)
-        form.addRow("來源 Excel：", self._row(self.excel_edit, btn_x))
+        self.pick_excel_btn = QPushButton("選擇…")
+        icons.set_icon(self.pick_excel_btn, "folder")
+        self.pick_excel_btn.clicked.connect(self._pick_excel)
+        form.addRow("來源 Excel：", self._row(self.excel_edit, self.pick_excel_btn))
         self.sheet_edit = QLineEdit(sheet_name)
         self.sheet_edit.setPlaceholderText("空白＝第一張工作表")
         form.addRow("工作表：", self.sheet_edit)
         self.db_edit = QLineEdit(db_path)
-        btn_d = QPushButton("選擇…")
-        icons.set_icon(btn_d, "folder")
-        btn_d.clicked.connect(self._pick_db)
-        form.addRow("目標資料庫：", self._row(self.db_edit, btn_d))
+        self.pick_db_btn = QPushButton("選擇…")
+        icons.set_icon(self.pick_db_btn, "folder")
+        self.pick_db_btn.clicked.connect(self._pick_db)
+        form.addRow("目標資料庫：", self._row(self.db_edit, self.pick_db_btn))
         self.rebuild_chk = QCheckBox(
             "重建（目標資料庫已有資料時，先備份舊資料庫再重新匯入）")
         form.addRow("", self.rebuild_chk)
@@ -160,6 +164,7 @@ class ImportDialog(QDialog):
         self.outcome, self.error_text = None, ""
         self.result_box.clear()
         self.progress_bar.setValue(0)
+        self.report_btn.setEnabled(False)
         self._set_busy(True)
 
         self._thread = QThread(self)
@@ -178,7 +183,7 @@ class ImportDialog(QDialog):
 
     def _set_busy(self, busy: bool) -> None:
         for w in (self.start_btn, self.close_btn, self.excel_edit, self.sheet_edit,
-                  self.db_edit, self.rebuild_chk):
+                  self.db_edit, self.rebuild_chk, self.pick_excel_btn, self.pick_db_btn):
             w.setEnabled(not busy)
 
     @Slot(int, str)

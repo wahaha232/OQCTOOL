@@ -205,14 +205,23 @@ def count_enabled(rules) -> int:
     return sum(1 for r in sanitize_rules(rules) if r.get("enabled"))
 
 
+def _set_and_save_rollback(settings, key: str, value) -> bool:
+    """設定並強制存檔；存檔失敗時還原記憶體舊值。"""
+    old = settings.get(key)
+    settings.set(key, value)
+    if _safe_save(settings):
+        return True
+    settings.set(key, old)
+    return False
+
+
 def save_rules(settings, rules) -> bool:
     """把規則清單寫回設定檔（原子寫入）。回傳是否真的寫入成功。
 
     使用 save(force=True) 以跳過「內容未變」的短路：呼叫端需要能區分
     「成功寫入」與「寫入失敗」，force=True 時成功回 True、失敗回 False。
     """
-    settings.set(SETTINGS_KEY_RULES, sanitize_rules(rules))
-    return _safe_save(settings)
+    return _set_and_save_rollback(settings, SETTINGS_KEY_RULES, sanitize_rules(rules))
 
 
 def _is_legacy_report_rule(rule: dict) -> bool:
@@ -251,8 +260,7 @@ def legacy_report_check_done(settings) -> bool:
 
 def mark_legacy_report_checked(settings) -> bool:
     """記錄已詢問過舊版報告類型規則；回傳是否寫入成功。"""
-    settings.set(SETTINGS_KEY_LEGACY_CHECKED, True)
-    return _safe_save(settings)
+    return _set_and_save_rollback(settings, SETTINGS_KEY_LEGACY_CHECKED, True)
 
 
 def rule_exists(settings, scope: str, keyword: str) -> bool:
@@ -272,8 +280,7 @@ def rule_exists(settings, scope: str, keyword: str) -> bool:
 
 def set_enabled(settings, enabled: bool) -> bool:
     """設定功能總開關並寫回（回傳是否寫入成功）。"""
-    settings.set(SETTINGS_KEY_ENABLED, bool(enabled))
-    return _safe_save(settings)
+    return _set_and_save_rollback(settings, SETTINGS_KEY_ENABLED, bool(enabled))
 
 
 def _safe_save(settings) -> bool:
@@ -288,14 +295,20 @@ def _safe_save(settings) -> bool:
 # 比對
 # ---------------------------------------------------------------------- #
 def _match_one(value, keyword: str, match: str) -> bool:
-    v = str(value if value is not None else "")
-    k = str(keyword or "")
+    import unicodedata
+    v = str(value if value is not None else "").strip()
+    k = str(keyword or "").strip()
+    if match not in MATCH_MODES:
+        match = DEFAULT_MATCH
+    # 全形/半形統一（例：「紙本＋電子」與「紙本+電子」視為一致）
+    v_norm = unicodedata.normalize("NFKC", v)
+    k_norm = unicodedata.normalize("NFKC", k)
     if match in ("exact_ci", "contains_ci"):
-        v = v.casefold()
-        k = k.casefold()
+        v_norm = v_norm.casefold()
+        k_norm = k_norm.casefold()
     if match in ("exact", "exact_ci"):
-        return v == k
-    return k in v                                    # contains / contains_ci
+        return v_norm == k_norm
+    return k_norm in v_norm                          # contains / contains_ci
 
 
 def _value_of(record, scope: str) -> str:
@@ -307,18 +320,21 @@ def _value_of(record, scope: str) -> str:
 
 def match_rule(rule: dict, record) -> KeywordHit | None:
     """單一規則是否命中指定紀錄；命中回 KeywordHit，否則 None。"""
-    if not rule.get("enabled", True):
+    if not _as_bool(rule.get("enabled", True), True):
         return None
     scope = rule.get("scope")
-    keyword = rule.get("keyword", "")
+    keyword = str(rule.get("keyword", "") or "").strip()
     if not keyword:
         return None
+    match_mode = rule.get("match", DEFAULT_MATCH)
+    if match_mode not in MATCH_MODES:
+        match_mode = DEFAULT_MATCH
     value = _value_of(record, scope)
-    if not _match_one(value, keyword, rule.get("match", DEFAULT_MATCH)):
+    if not _match_one(value, keyword, match_mode):
         return None
     return KeywordHit(scope=scope, keyword=keyword,
                       reason=rule.get("reason", ""), value=value,
-                      match=rule.get("match", DEFAULT_MATCH))
+                      match=match_mode)
 
 
 def check_record(record, settings) -> list[KeywordHit]:

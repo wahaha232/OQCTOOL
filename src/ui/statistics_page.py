@@ -43,6 +43,9 @@ from src.services.statistics_service import (DEFAULT_PERIOD, PERIOD_CUSTOM,
                                              format_change, format_period,
                                              previous_period, resolve_period)
 from src.ui.app_context import AppContext
+from src.utils.logger import get_logger
+
+log = get_logger("statistics")
 from src.ui.widgets import SafeDateEdit, autosize, setup_table
 from src.ui.widgets.charts import DonutChart, HBarChart, StackedBarChart
 from src.utils import helpers
@@ -183,9 +186,10 @@ class StatisticsPage(QWidget):
                  "start": self.custom_start.isoformat() if self.custom_start else "",
                  "end": self.custom_end.isoformat() if self.custom_end else ""}
         try:
-            st.set_and_save(SETTINGS_KEY, value)
-        except Exception:               # noqa: BLE001 - 存設定失敗不影響統計
-            pass
+            if not st.set_and_save(SETTINGS_KEY, value):
+                log.warning("儲存統計期間設定失敗")
+        except Exception as exc:          # noqa: BLE001 - 存設定失敗不影響統計
+            log.warning("儲存統計期間設定發生例外: %s", exc)
 
     def set_period(self, key: str, start: date | None = None,
                    end: date | None = None, save: bool = True):
@@ -451,7 +455,7 @@ class StatisticsPage(QWidget):
         self.customer_scope.addItem(f"前 {TOP_CUSTOMERS} 名", TOP_CUSTOMERS)
         self.customer_scope.addItem("全部", None)
         self.customer_scope.currentIndexChanged.connect(
-            lambda _i: self.refresh_data())
+            lambda _i: self._refresh_customer_table())
         head.addWidget(self.customer_scope)
         v.addLayout(head)
         self.customer_table = _make_table(["客戶名稱"] + SUMMARY_HEADERS, True)
@@ -577,6 +581,17 @@ class StatisticsPage(QWidget):
 
     # ------------------------------------------------------------------ #
     # 重算
+    def _refresh_customer_table(self):
+        """只重填客戶表（切換前 12 名／全部時使用，不必重算全頁與圖表）。"""
+        snap = getattr(self, "last_snapshot", None)
+        if snap is None:
+            return
+        top = self.customer_top()
+        cust_rows = snap.customers if top is None else snap.customers[:top]
+        scope = (f"前 {top} 名" if top else f"全部 {len(cust_rows)} 位")
+        self.customer_title.setText(f"客戶統計（{scope}，{snap.period_text}）")
+        self._fill(self.customer_table, cust_rows)
+
     # ------------------------------------------------------------------ #
     def refresh_data(self):
         """依目前期間重算並更新畫面。
@@ -653,11 +668,7 @@ class StatisticsPage(QWidget):
             self.cards[key].setText(str(rp[name]))
 
         # ---- 客戶 / 公司 ----
-        top = self.customer_top()
-        cust_rows = snap.customers if top is None else snap.customers[:top]
-        scope = (f"前 {top} 名" if top else f"全部 {len(cust_rows)} 位")
-        self.customer_title.setText(f"客戶統計（{scope}，{ptext}）")
-        self._fill(self.customer_table, cust_rows)
+        self._refresh_customer_table()
         self._set_merge_hint(s.merged_customer_groups())
         self.company_title.setText(f"公司別統計（{ptext}）")
         self._fill(self.company_table, snap.companies)

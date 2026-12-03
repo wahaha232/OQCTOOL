@@ -75,6 +75,12 @@ def inspect_target(db_path: str) -> TargetState:
     try:
         conn = sqlite3.connect(uri, uri=True, timeout=sq.LOCK_TIMEOUT_SECS)
         try:
+            version = conn.execute("PRAGMA user_version").fetchone()[0]
+            if version > sq.SCHEMA_VERSION:
+                return TargetState(
+                    "unreadable",
+                    detail=(f"來自較新版本的程式(資料庫版本 {version}，"
+                            f"目前只支援到 {sq.SCHEMA_VERSION})"))
             has_table = conn.execute(
                 "SELECT 1 FROM sqlite_master WHERE type='table' AND name='records'"
             ).fetchone()
@@ -98,8 +104,12 @@ def _side_files(db_path: str) -> list[str]:
             if os.path.exists(db_path + s)]
 
 
-def _ensure_replaceable(db_path: str) -> None:
-    """確認目標檔沒有殘留日誌、也沒被其他程式使用，才可以被取代。"""
+def _ensure_replaceable(db_path: str, *, allow_corrupt: bool = False) -> None:
+    """確認目標檔沒有殘留日誌、也沒被其他程式使用，才可以被取代。
+
+    allow_corrupt=True（備份還原用）：目標檔本身毀損時（非 locked/busy）允許繼續，
+    讓還原流程能用 shutil.copy2 留底並以正常備份取代。
+    """
     if not os.path.exists(db_path):
         return
     if _side_files(db_path):
@@ -116,6 +126,11 @@ def _ensure_replaceable(db_path: str) -> None:
         finally:
             conn.close()
     except sqlite3.Error as exc:
+        msg = str(exc).lower()
+        is_locked = isinstance(exc, sqlite3.OperationalError) and (
+            "locked" in msg or "busy" in msg)
+        if allow_corrupt and isinstance(exc, sqlite3.DatabaseError) and not is_locked:
+            return
         raise TargetUnusableError(f"目標資料庫正被使用中，無法取代：{exc}") from exc
 
 
@@ -227,7 +242,11 @@ def run_formal_import(xlsx_path: str, sheet_name: str | None, db_path: str, *,
         except Exception as exc:
             log.error("取代正式資料庫失敗：%s", exc)
             if os.path.exists(staging):
-                out.failed_db_path = _keep_failed(staging, db_dir, db_stem, stamp)
+                try:
+                    out.failed_db_path = _keep_failed(staging, db_dir, db_stem, stamp)
+                except OSError as keep_exc:
+                    log.error("保留匯入暫存檔失敗：%s", keep_exc)
+                    out.failed_db_path = staging
             out.message = f"核對一致，但未能啟用匯入結果：{exc}"
     else:
         out.failed_db_path = _keep_failed(staging, db_dir, db_stem, stamp)
@@ -256,7 +275,8 @@ def _keep_failed(staging: str, db_dir: str, db_stem: str, stamp: str) -> str:
     return target
 
 
-def _remove_db(path: str) -> None:
+def remove_db_files(path: str) -> None:
+    """刪除指定 SQLite 資料庫檔及其可能殘留的日誌檔（-journal/-wal/-shm）。"""
     for s in ("", "-journal", "-wal", "-shm"):
         try:
             if os.path.exists(path + s):
@@ -265,8 +285,12 @@ def _remove_db(path: str) -> None:
             pass
 
 
+_remove_db = remove_db_files
+
+
 def _flag_rows(db_path: str) -> list[tuple[int, str, int]]:
-    conn = sqlite3.connect(db_path)
+    uri = Path(os.path.abspath(db_path)).as_uri() + "?mode=ro"
+    conn = sqlite3.connect(uri, uri=True, timeout=sq.LOCK_TIMEOUT_SECS)
     try:
         return [(r[0], r[1], r[2]) for r in conn.execute(
             "SELECT source_excel_row, import_flags, deleted FROM records "

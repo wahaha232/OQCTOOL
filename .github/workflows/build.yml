@@ -1,0 +1,106 @@
+name: Build & Test (Windows Portable EXE)
+
+on:
+  push:
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: "是否建立 GitHub Release 並附加可攜版壓縮檔"
+        required: false
+        default: "false"
+        type: boolean
+      notes:
+        description: "Release 更新說明（publish=true 時使用）"
+        required: false
+        default: ""
+        type: string
+
+concurrency:
+  group: oqctool-build-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    env:
+      PYTHONUTF8: "1"
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+
+      - name: Install dependencies
+        shell: pwsh
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt pytest
+
+      - name: Check version consistency
+        shell: pwsh
+        run: python -X utf8 tools/bump_version.py --check
+
+      - name: Run unit tests & checks
+        shell: pwsh
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          python -m pytest -q
+          python tests/quantity_k_display_check.py
+          python tests/login_time_check.py
+          python tests/main_window_day_guard_check.py
+          python tests/ui_p2_check.py
+
+      - name: Build Windows portable exe
+        shell: pwsh
+        run: |
+          python -X utf8 tools/make_portable.py --build
+          python -X utf8 tools/make_portable.py
+
+      - name: Verify packaged exe
+        shell: pwsh
+        run: python -X utf8 tools/make_portable.py --verify
+
+      - name: Read app version
+        id: ver
+        shell: pwsh
+        run: |
+          $v = python -c "from src.version import __version__; print(__version__)"
+          "version=$v" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+
+      - name: Pack portable zip
+        shell: pwsh
+        run: |
+          $zipName = "OQCTOOL_v${{ steps.ver.outputs.version }}_portable.zip"
+          Compress-Archive -Path "dist\OQC攜帶版\*" -DestinationPath "dist\$zipName" -Force
+          "zip_path=dist/$zipName" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          "zip_name=$zipName" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+        id: pack
+
+      - name: Upload portable artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: OQCTOOL-v${{ steps.ver.outputs.version }}-portable
+          path: |
+            dist/OQC攜帶版/
+            ${{ steps.pack.outputs.zip_path }}
+          retention-days: 14
+
+      - name: Publish GitHub Release (manual only)
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.publish == true }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: pwsh
+        run: |
+          $tag = "v${{ steps.ver.outputs.version }}"
+          $notes = "${{ inputs.notes }}"
+          if (-not $notes) { $notes = "OQCTOOL $tag Windows 可攜版" }
+          gh release create $tag "${{ steps.pack.outputs.zip_path }}" --title "OQCTOOL $tag" --notes "$notes"

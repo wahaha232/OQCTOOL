@@ -195,6 +195,12 @@ class MainWindow(QMainWindow):
             return False
         self._day_marker = today
         self.context.reload()                  # 重新讀取資料庫(內部已吞例外)
+        # 停在首頁或登打頁過夜時不會觸發 showEvent，由跨日守門員一併通知換日
+        # （各自會判斷使用者是否原本停在舊的今天，手動查歷史日期時不會被拉走）。
+        if hasattr(self, "home") and hasattr(self.home, "_check_day_rollover"):
+            self.home._check_day_rollover()
+        if hasattr(self, "entry") and hasattr(self.entry, "_check_day_rollover"):
+            self.entry._check_day_rollover()
         self.refresh_all_pages()
         self.statusBar().showMessage(
             f"已跨日，資料自動重新載入（{today.strftime('%Y/%m/%d')}）", 6000)
@@ -282,6 +288,11 @@ class MainWindow(QMainWindow):
         confirmed = getattr(self, "_quit_confirmed", False)
         self._quit_confirmed = False            # 用過即重置，避免殘留到下一次關閉
         if confirmed or self.confirm_discard_unsaved():
+            if hasattr(self, "_day_timer"):
+                self._day_timer.stop()
+            tray = getattr(self, "_tray", None)
+            if tray is not None:
+                tray.hide()
             event.accept()
         else:
             event.ignore()
@@ -398,11 +409,11 @@ class MainWindow(QMainWindow):
         box.exec()
         clicked = box.clickedButton()
         if clicked is btn_import:
-            self.switch_page(4)
+            self.switch_page(self.pages.index(self.settings_page))
             self.settings_page.open_import_dialog()
             return "import"
         if btn_create is not None and clicked is btn_create:
-            self.switch_page(4)
+            self.switch_page(self.pages.index(self.settings_page))
             self.settings_page.create_empty_database(confirm=False)
             return "create"
         self.statusBar().showMessage(ctx.last_error or "", 8000)
