@@ -23,7 +23,13 @@ permissions:
   contents: write
 
 jobs:
+  # 資安檢查：推送時只報告（不擋編譯），發版時必須通過
+  security:
+    uses: ./.github/workflows/security.yml
+
   build-windows:
+    needs: security
+    if: ${{ !cancelled() }}
     runs-on: windows-latest
     env:
       PYTHONUTF8: "1"
@@ -93,6 +99,13 @@ jobs:
             dist/OQC攜帶版/
             ${{ steps.pack.outputs.zip_path }}
           retention-days: 14
+
+      - name: 資安關卡（發版必須通過資安檢查）
+        if: ${{ (github.event_name == 'workflow_dispatch' && inputs.publish == true) && needs.security.result != 'success' }}
+        shell: bash
+        run: |
+          echo "::error::資安檢查未通過（結果：${{ needs.security.result }}），停止發版。請看 Security Scan 的摘要與 security-reports。"
+          exit 1
 
       - name: Publish GitHub Release (manual only)
         if: ${{ github.event_name == 'workflow_dispatch' && inputs.publish == true }}
