@@ -144,15 +144,14 @@ class EntryPage(QWidget):
         title = QLabel("快速登打")
         title.setObjectName("SectionTitle")
         root.addWidget(title)
+        subtitle = QLabel("掃描 WMS 條碼自動查詢匯出並帶入欄位，或手動登打 OQC 紀錄")
+        subtitle.setObjectName("Hint")
+        root.addWidget(subtitle)
 
-        # 存檔成功提示列(取代「完成」視窗)：約 5 秒後自動隱藏。
+        # 存檔成功提示列(由 theme.py #SaveBanner 統一支援深／淺色)：約 5 秒後自動隱藏。
         self.save_banner = QLabel("")
         self.save_banner.setObjectName("SaveBanner")
         self.save_banner.setWordWrap(True)
-        self.save_banner.setStyleSheet(
-            "QLabel#SaveBanner{background:#E8F5E9;color:#1B5E20;"
-            "border:1px solid #66BB6A;border-radius:6px;padding:6px 10px;"
-            "font-weight:bold;}")
         self.save_banner.hide()
         root.addWidget(self.save_banner)
 

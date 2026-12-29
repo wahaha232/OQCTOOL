@@ -133,6 +133,54 @@ def arrow_image_path(color: str) -> str:
         return ""
 
 
+def checkmark_image_path(color: str = "#FFFFFF") -> str:
+    """現代複選框勾勾圖檔路徑（2x 抗鋸齒 PNG，供 QCheckBox::indicator:checked）。"""
+    import os
+    import tempfile
+    from PySide6.QtCore import QPointF
+    from PySide6.QtGui import QPen
+    try:
+        folder = os.path.join(tempfile.gettempdir(), "OQCTOOL_icons")
+        os.makedirs(folder, exist_ok=True)
+        path = os.path.join(folder, f"check_{color.lstrip('#')}.png")
+        if not os.path.exists(path):
+            pm = QPixmap(24, 24)
+            pm.fill(Qt.transparent)
+            p = QPainter(pm)
+            p.setRenderHint(QPainter.Antialiasing)
+            pen = QPen(QColor(color), 3.4, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin)
+            p.setPen(pen)
+            p.drawPolyline([QPointF(5.0, 12.6), QPointF(10.0, 17.6), QPointF(19.2, 6.8)])
+            p.end()
+            pm.save(path, "PNG")
+        return path.replace("\\", "/")
+    except Exception:                                # pragma: no cover - 防禦性
+        return ""
+
+
+def radio_dot_image_path(color: str) -> str:
+    """現代單選鈕內圓點圖檔路徑（2x 抗鋸齒 PNG，供 QRadioButton::indicator:checked）。"""
+    import os
+    import tempfile
+    try:
+        folder = os.path.join(tempfile.gettempdir(), "OQCTOOL_icons")
+        os.makedirs(folder, exist_ok=True)
+        path = os.path.join(folder, f"radio_{color.lstrip('#')}.png")
+        if not os.path.exists(path):
+            pm = QPixmap(24, 24)
+            pm.fill(Qt.transparent)
+            p = QPainter(pm)
+            p.setRenderHint(QPainter.Antialiasing)
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor(color))
+            p.drawEllipse(QRectF(6.0, 6.0, 12.0, 12.0))
+            p.end()
+            pm.save(path, "PNG")
+        return path.replace("\\", "/")
+    except Exception:                                # pragma: no cover - 防禦性
+        return ""
+
+
 def app_icon() -> QIcon:
     """程式圖示：主色圓角方塊＋白色 Fluent「清單勾選」圖示(多種尺寸)。
 

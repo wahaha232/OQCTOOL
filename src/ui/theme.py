@@ -12,12 +12,12 @@ Theme (Light / Dark)
 from __future__ import annotations
 
 LIGHT_ACCENT = "#1F6FB2"      # 深藍
-LIGHT_BG = "#F3F5F8"
+LIGHT_BG = "#F4F6FA"
 LIGHT_CARD = "#FFFFFF"
 LIGHT_TEXT = "#1C2733"
 DARK_ACCENT = "#3A8FD4"
-DARK_BG = "#1C2027"
-DARK_CARD = "#262B34"
+DARK_BG = "#181C23"
+DARK_CARD = "#222731"
 DARK_TEXT = "#E6EAF0"
 
 COMMON_QSS = """
@@ -85,6 +85,11 @@ LIGHT_PALETTE = {
     "status": "#EEF3F8",
     "scan_bg": "#EDF5FC", "scan_border": "#BFD9F2",
     "badge_bg": "#E1EFFA", "badge_fg": "#155799",
+    # v1.17.0 美術升級：微漸層側欄、柔和卡片底部陰影、主按鈕漸層、狀態橫幅
+    "sidebar_top": "#173856", "sidebar_bot": "#0F2438",
+    "card_shadow": "#CBD5E1",
+    "accent_top": "#267BC2", "accent_bot": "#195E99",
+    "ok_bg": "#ECFDF3", "ok_fg": "#166534", "ok_border": "#A7F3D0",
 }
 DARK_PALETTE = {
     "bg": DARK_BG, "card": DARK_CARD, "text": DARK_TEXT,
@@ -106,8 +111,12 @@ DARK_PALETTE = {
     "scroll": "#4A5563", "scroll_hover": "#5C6877",
     "danger": "#F97066", "danger_hover_bg": "#3A2526", "danger_border": "#7A3A36",
     "status": "#22272F",
-    "scan_bg": "#1F2B38", "scan_border": "#33506E",
-    "badge_bg": "#25394D", "badge_fg": "#8BC4F5",
+    "scan_bg": "#1C2938", "scan_border": "#2F4B6B",
+    "badge_bg": "#23384E", "badge_fg": "#8BC4F5",
+    "sidebar_top": "#141922", "sidebar_bot": "#0D1117",
+    "card_shadow": "#14181F",
+    "accent_top": "#459AE0", "accent_bot": "#2D7CBF",
+    "ok_bg": "#142B22", "ok_fg": "#6EE7B7", "ok_border": "#1F4E3B",
 }
 
 
@@ -140,30 +149,48 @@ def _build_dark() -> str:
 
 
 def _arrow_qss(p: dict) -> str:
-    """下拉選單箭頭：改了 ::drop-down 樣式後 Qt 不再畫原生箭頭，改用 Fluent 圖示。"""
+    """下拉選單箭頭＋現代複選框／單選鈕圖檔樣式(QSS 的 image: url() 需讀實體檔)。"""
+    parts: list[str] = []
     try:
-        from src.ui.icons import arrow_image_path
-        path = arrow_image_path(p["secondary"])
+        from src.ui.icons import (arrow_image_path, checkmark_image_path,
+                                  radio_dot_image_path)
+        arrow = arrow_image_path(p["secondary"])
+        check = checkmark_image_path("#FFFFFF")
+        radio = radio_dot_image_path(p["accent"])
     except Exception:                       # pragma: no cover - 沒有 QApplication 等情況
-        path = ""
-    if not path:
-        return ""
-    return (f"QComboBox::down-arrow, QDateEdit::down-arrow {{ image: url({path}); "
-            f"width: 12px; height: 12px; }}\n")
+        arrow = check = radio = ""
+    if arrow:
+        parts.append(
+            f"QComboBox::down-arrow, QDateEdit::down-arrow {{ image: url({arrow}); "
+            f"width: 12px; height: 12px; }}")
+    if check:
+        parts.append(
+            f"QCheckBox::indicator:checked {{ image: url({check}); }}")
+    if radio:
+        parts.append(
+            f"QRadioButton::indicator:checked {{ image: url({radio}); }}")
+    return ("\n".join(parts) + "\n") if parts else ""
 
 
 def _build(p: dict) -> str:
     """依色票產生主題樣式(淺色／深色共用同一份範本)。"""
     return _arrow_qss(p) + f"""
 QWidget {{ background: {p['bg']}; color: {p['text']}; }}
-QFrame#Card {{ background: {p['card']}; border: 1px solid {p['border']}; border-radius: 10px; }}
+QFrame#Card {{ background: {p['card']}; border: 1px solid {p['border']};
+  border-bottom: 2px solid {p['card_shadow']}; border-radius: 10px; }}
 QFrame#Card QLabel, QFrame#Card QCheckBox, QFrame#Card QRadioButton {{ background: transparent; }}
 QFrame#ScanCard {{ background: {p['scan_bg']}; border: 1px solid {p['scan_border']};
-  border-left: 4px solid {p['accent']}; border-radius: 10px; }}
+  border-left: 4px solid {p['accent']}; border-bottom: 2px solid {p['scan_border']};
+  border-radius: 10px; }}
 QFrame#ScanCard QLabel {{ background: transparent; }}
 QLabel#QtyBadge {{ background: {p['badge_bg']}; color: {p['badge_fg']};
   border-radius: 10px; padding: 2px 9px; font-weight: 700; font-size: 12px; }}
-QFrame#Sidebar {{ background: {p['sidebar']}; }}
+QLabel#SaveBanner {{ background: {p['ok_bg']}; color: {p['ok_fg']};
+  border: 1px solid {p['ok_border']}; border-radius: 8px; padding: 6px 12px; font-weight: 600; }}
+QFrame#Sidebar {{
+  background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
+    stop:0 {p['sidebar_top']}, stop:1 {p['sidebar_bot']});
+}}
 QFrame#Sidebar QLabel {{ background: transparent; color: {p['sidebar_text']}; }}
 QFrame#Sidebar QLabel#BrandVersion {{ color: {p['sidebar_muted']}; }}
 QPushButton {{
@@ -172,7 +199,11 @@ QPushButton {{
 QPushButton:hover {{ background: {p['button_hover']}; }}
 QPushButton:pressed {{ background: {p['button_pressed']}; }}
 QPushButton:focus {{ border: 1px solid {p['accent']}; }}
-QPushButton#Primary {{ background: {p['accent']}; color: white; border: 1px solid {p['accent']}; }}
+QPushButton#Primary {{
+  background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
+    stop:0 {p['accent_top']}, stop:1 {p['accent_bot']});
+  color: white; border: 1px solid {p['accent_bot']};
+}}
 QPushButton#Primary:hover {{ background: {p['accent_hover']}; border-color: {p['accent_hover']}; }}
 QPushButton#Primary:pressed {{ background: {p['accent_pressed']}; }}
 QPushButton#Primary:disabled {{ background: {p['accent_disabled_bg']}; color: {p['accent_disabled_fg']};
@@ -190,11 +221,10 @@ QPushButton#ThemeBtn:hover {{ background: {p['nav_hover']}; }}
 QPushButton#ThemeBtn:disabled {{ background: {p['nav_checked']}; color: white;
   border: 1px solid {p['nav_bar']}; }}
 QLineEdit, QComboBox, QDateEdit, QSpinBox {{
-  background: {p['input']}; border: 1px solid {p['input_border']}; color: {p['text']};
+  background: {p['input']}; border: 1.5px solid {p['input_border']}; color: {p['text']};
 }}
-QLineEdit:hover, QComboBox:hover, QDateEdit:hover {{ border: 1px solid {p['secondary']}; }}
-QLineEdit:focus, QComboBox:focus, QDateEdit:focus {{ border: 1px solid {p['accent']};
-  border-bottom: 2px solid {p['accent']}; }}
+QLineEdit:hover, QComboBox:hover, QDateEdit:hover {{ border: 1.5px solid {p['secondary']}; }}
+QLineEdit:focus, QComboBox:focus, QDateEdit:focus {{ border: 1.5px solid {p['accent']}; }}
 QLineEdit:read-only {{ background: {p['input_disabled']}; }}
 QComboBox::drop-down, QDateEdit::drop-down {{ subcontrol-origin: padding;
   subcontrol-position: top right; width: 22px; border: none; background: transparent; }}
@@ -207,10 +237,12 @@ QToolButton#SpinButton {{
 QToolButton#SpinButton:hover {{ background: {p['button_hover']}; }}
 QToolButton#SpinButton:pressed {{ background: {p['button_pressed']}; }}
 QHeaderView::section {{ background: {p['header']}; color: {p['header_text']}; border: none;
-  padding: 7px 6px; font-weight: 600; border-bottom: 1px solid {p['border']}; }}
+  padding: 8px 8px; font-weight: 600; border-bottom: 1px solid {p['border']}; }}
 QHeaderView::section:hover {{ background: {p['header_hover']}; }}
-QTableWidget {{ background: {p['card']}; gridline-color: {p['grid']};
-  border: 1px solid {p['border']}; border-radius: 8px; }}
+QTableWidget {{ background: {p['card']}; gridline-color: transparent;
+  border: 1px solid {p['border']}; border-bottom: 2px solid {p['card_shadow']};
+  border-radius: 8px; }}
+QTableWidget::item {{ border-bottom: 1px solid {p['grid']}; padding: 4px 6px; }}
 /* P0-6/7：hover 與 selected 狀態(清楚但不誇張，不用動畫) */
 QTableWidget::item:hover {{ background: {p['hover']}; }}
 QTableWidget::item:selected {{ background: {p['selected']}; color: {p['text']}; }}
@@ -242,7 +274,7 @@ QRadioButton::indicator, QCheckBox::indicator {{
   border-radius: 4px;
 }}
 QCheckBox::indicator {{ border-radius: 4px; }}
-QRadioButton::indicator {{ border-radius: 8px; }}
+QRadioButton::indicator {{ border-radius: 9px; }}
 QRadioButton::indicator:hover, QCheckBox::indicator:hover {{
   border: 2px solid {p['accent']};
 }}
@@ -250,7 +282,10 @@ QCheckBox::indicator:checked {{
   background: {p['accent']}; border: 2px solid {p['accent']};
 }}
 QRadioButton::indicator:checked {{
-  background: {p['accent']}; border: 2px solid {p['accent']};
+  background: {p['indicator_bg']}; border: 2px solid {p['accent']};
+}}
+QRadioButton::indicator:disabled, QCheckBox::indicator:disabled {{
+  border-color: {p['disabled']}; background: {p['input_disabled']};
 }}
 QStatusBar {{ background: {p['status']}; color: {p['header_text']};
   border-top: 1px solid {p['border']}; }}
