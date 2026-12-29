@@ -83,6 +83,8 @@ LIGHT_PALETTE = {
     "scroll": "#C3CDD8", "scroll_hover": "#A9B6C4",
     "danger": "#B42318", "danger_hover_bg": "#FEF3F2", "danger_border": "#F3B8B2",
     "status": "#EEF3F8",
+    "scan_bg": "#EDF5FC", "scan_border": "#BFD9F2",
+    "badge_bg": "#E1EFFA", "badge_fg": "#155799",
 }
 DARK_PALETTE = {
     "bg": DARK_BG, "card": DARK_CARD, "text": DARK_TEXT,
@@ -104,6 +106,8 @@ DARK_PALETTE = {
     "scroll": "#4A5563", "scroll_hover": "#5C6877",
     "danger": "#F97066", "danger_hover_bg": "#3A2526", "danger_border": "#7A3A36",
     "status": "#22272F",
+    "scan_bg": "#1F2B38", "scan_border": "#33506E",
+    "badge_bg": "#25394D", "badge_fg": "#8BC4F5",
 }
 
 
@@ -154,6 +158,11 @@ def _build(p: dict) -> str:
 QWidget {{ background: {p['bg']}; color: {p['text']}; }}
 QFrame#Card {{ background: {p['card']}; border: 1px solid {p['border']}; border-radius: 10px; }}
 QFrame#Card QLabel, QFrame#Card QCheckBox, QFrame#Card QRadioButton {{ background: transparent; }}
+QFrame#ScanCard {{ background: {p['scan_bg']}; border: 1px solid {p['scan_border']};
+  border-left: 4px solid {p['accent']}; border-radius: 10px; }}
+QFrame#ScanCard QLabel {{ background: transparent; }}
+QLabel#QtyBadge {{ background: {p['badge_bg']}; color: {p['badge_fg']};
+  border-radius: 10px; padding: 2px 9px; font-weight: 700; font-size: 12px; }}
 QFrame#Sidebar {{ background: {p['sidebar']}; }}
 QFrame#Sidebar QLabel {{ background: transparent; color: {p['sidebar_text']}; }}
 QFrame#Sidebar QLabel#BrandVersion {{ color: {p['sidebar_muted']}; }}
@@ -226,6 +235,7 @@ QGroupBox {{ border: 1px solid {p['border']}; border-radius: 8px; margin-top: 12
   padding-top: 8px; font-weight: 600; }}
 QGroupBox::title {{ subcontrol-origin: margin; left: 10px; padding: 0 4px; }}
 QRadioButton, QCheckBox {{ spacing: 7px; color: {p['text']}; margin-right: 10px; }}
+QRadioButton:disabled, QCheckBox:disabled {{ color: {p['disabled']}; }}
 QRadioButton::indicator, QCheckBox::indicator {{
   width: 16px; height: 16px; background: {p['indicator_bg']};
   border: 2px solid {p['indicator_border']};   /* 框線加深，讓方塊明顯可見 */
