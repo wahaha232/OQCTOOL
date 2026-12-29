@@ -288,6 +288,8 @@ class MainWindow(QMainWindow):
     def _setup_local_bridge(self):
         """啟動本機 127.0.0.1 橋接端點，支援雙向串接 WMS 條碼擴充功能。"""
         from src.services.local_bridge import LocalBridgeServer
+        self._held_prefills: list[dict] = []
+        self._prefill_prompting = False
         self._local_bridge = LocalBridgeServer(
             on_prefill=self.apply_external_prefill,
             on_scan_picked=self.entry.mark_wms_scan_picked,
@@ -301,6 +303,44 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage(f"已送出 WMS 條碼查詢：{barcode}", 4000)
 
     def apply_external_prefill(self, payload: dict) -> None:
+        """接收外部推送的資料；快速登打有未存內容時先詢問，不直接覆蓋。"""
+        if not payload.get("error") and (
+                self._prefill_prompting or self.entry.has_unsaved_input()):
+            self._held_prefills.append(payload)
+            if not self._prefill_prompting:
+                self._prefill_prompting = True
+                # 延後詢問：先讓橋接端點回應 Chrome，避免對話框卡住連線而逾時
+                QTimer.singleShot(0, self._process_held_prefills)
+            return
+        self._apply_prefill_now(payload)
+
+    def _process_held_prefills(self) -> None:
+        try:
+            while self._held_prefills:
+                payload = self._held_prefills.pop(0)
+                doc_number = str(payload.get("doc_number") or "")
+                if self.entry.has_unsaved_input():
+                    self.entry.hold_wms_prefill(f"WMS 結果待確認：{doc_number}")
+                    QApplication.alert(self, 0)
+                    if not self._confirm_prefill_overwrite(doc_number):
+                        self.entry.hold_wms_prefill(f"未帶入 {doc_number}（已保留目前內容）")
+                        continue
+                self._apply_prefill_now(payload)
+        finally:
+            self._prefill_prompting = False
+
+    def _confirm_prefill_overwrite(self, doc_number: str) -> bool:
+        from PySide6.QtWidgets import QMessageBox
+        box = QMessageBox(QMessageBox.Warning, "還有資料沒存檔",
+                          f"快速登打還有尚未存檔的內容。\n要改成 WMS 查到的 {doc_number} 嗎？(未存的內容會消失)",
+                          parent=self)
+        keep = box.addButton("保留目前內容", QMessageBox.RejectRole)
+        replace = box.addButton("放棄並帶入", QMessageBox.DestructiveRole)
+        box.setDefaultButton(keep)              # 掃描槍的 Enter 不會誤觸覆蓋
+        box.exec()
+        return box.clickedButton() is replace
+
+    def _apply_prefill_now(self, payload: dict) -> None:
         """將外部推送的資料帶入快速登打頁，並於狀態列提示（不搶焦點）。"""
         doc_number = str(payload.get("doc_number") or "").strip()
         customer = str(payload.get("customer") or "").strip()

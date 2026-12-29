@@ -165,3 +165,78 @@ def test_entry_page_apply_prefill(tmp_path):
 
 def test_parse_http_request_handles_empty():
     assert parse_http_request(b"") == ("", "", {}, b"")
+
+
+def test_prefill_without_customer_clears_previous_customer(tmp_path):
+    app = QApplication.instance() or QApplication([])
+    assert app is not None
+    page = EntryPage(AppContext(SettingsManager(str(tmp_path / "settings.json"))))
+    try:
+        page.apply_prefill(doc_number="SCO-220-TEST0001", customer="測試客戶A", quantity=100, boxes=1)
+        assert page.wms_scan_status.text().startswith("✓")
+        page.apply_prefill(doc_number="SCO-220-TEST0002", customer="", quantity=200, boxes=2)
+        assert page.doc_edit.text() == "SCO-220-TEST0002"
+        assert page.customer_combo.currentText() == ""
+        assert "查無客戶" in page.wms_scan_status.text()
+    finally:
+        page.close()
+        page.deleteLater()
+
+
+def test_scan_waits_for_previous_result(tmp_path):
+    app = QApplication.instance() or QApplication([])
+    assert app is not None
+    page = EntryPage(AppContext(SettingsManager(str(tmp_path / "settings.json"))))
+    try:
+        emitted: list[str] = []
+        page.wms_scan_requested.connect(emitted.append)
+        page.wms_scan_edit.setText("SCO-220-TEST0001")
+        page._on_wms_scan_submit()
+        page.mark_wms_scan_picked("SCO-220-TEST0001")
+        page.wms_scan_edit.setText("SCO-220-TEST0002")
+        page._on_wms_scan_submit()
+        assert emitted == ["SCO-220-TEST0001"]
+        assert page.wms_scan_edit.text() == "SCO-220-TEST0002"
+        page._wms_wait_timer.stop()             # 模擬取件後逾時
+        page._on_wms_scan_timeout()
+        assert "未回傳結果" in page.wms_scan_status.text()
+        page._on_wms_scan_submit()
+        assert emitted[-1] == "SCO-220-TEST0002"
+    finally:
+        page.close()
+        page.deleteLater()
+
+
+def test_prefill_asks_before_overwriting_unsaved(tmp_path, monkeypatch):
+    from src.services.local_bridge import LocalBridgeServer
+    from src.ui.main_window import MainWindow
+    app = QApplication.instance() or QApplication([])
+    monkeypatch.setattr(LocalBridgeServer, "start", lambda self: True)   # 不占用正式埠
+    win = MainWindow(AppContext(SettingsManager(str(tmp_path / "settings.json"))))
+    asked: list[str] = []
+    answers = [False, True]
+
+    def confirm(doc_number):
+        asked.append(doc_number)
+        return answers.pop(0)
+
+    monkeypatch.setattr(win, "_confirm_prefill_overwrite", confirm)
+    try:
+        def payload(no):
+            return {"doc_number": f"SCO-220-TEST000{no}", "customer": f"測試客戶{no}",
+                    "quantity": no * 100, "boxes": no, "error": ""}
+
+        win.apply_external_prefill(payload(1))  # 空白表單直接帶入
+        assert win.entry.doc_edit.text() == "SCO-220-TEST0001"
+        assert asked == []
+        win.apply_external_prefill(payload(2))
+        win.apply_external_prefill(payload(3))
+        assert asked == []                      # 先回應連線，之後才詢問
+        app.processEvents()
+        assert asked == ["SCO-220-TEST0002", "SCO-220-TEST0003"]
+        assert win.entry.doc_edit.text() == "SCO-220-TEST0003"
+        assert win.entry.customer_combo.currentText() == "測試客戶3"
+    finally:
+        win.entry.clear_form()
+        win.close()
+        win.deleteLater()

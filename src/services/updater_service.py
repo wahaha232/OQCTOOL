@@ -269,6 +269,8 @@ def launch_replace_and_restart(
         return "'" + s.replace("'", "''") + "'"
 
     ps_script = "\n".join([
+        # 不沿用舊版 PyInstaller 的執行環境，否則新版會去找已刪除的暫存資料夾而啟動失敗
+        "$env:PYINSTALLER_RESET_ENVIRONMENT = '1'",
         f"$targetPid = {proc_id}",
         f"$oldExe = {_ps_quote(str(current_exe.resolve()))}",
         f"$newExe = {_ps_quote(str(new_exe.resolve()))}",
@@ -276,13 +278,19 @@ def launch_replace_and_restart(
         "    if (-not (Get-Process -Id $targetPid -ErrorAction SilentlyContinue)) { break }",
         "    Start-Sleep -Milliseconds 500",
         "}",
-        "for ($j = 0; $j -lt 10; $j++) {",
+        "$replaced = $false",
+        "for ($j = 0; $j -lt 20; $j++) {",
         "    try {",
-        "        Move-Item -LiteralPath $newExe -Destination $oldExe -Force",
+        "        Move-Item -LiteralPath $newExe -Destination $oldExe -Force -ErrorAction Stop",
+        "        $replaced = $true",
         "        break",
         "    } catch {",
         "        Start-Sleep -Milliseconds 500",
         "    }",
+        "}",
+        "if (-not $replaced) {",
+        "    (New-Object -ComObject WScript.Shell).Popup("
+        "'更新未完成：程式檔案仍被占用，將開啟原版本。請稍後再試一次。', 30, 'OQCTOOL 更新', 48) | Out-Null",
         "}",
         "if (Test-Path -LiteralPath $oldExe) {",
         "    Start-Process -FilePath $oldExe",

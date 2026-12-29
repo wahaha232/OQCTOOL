@@ -1,6 +1,9 @@
 """測試雲端更新服務（updater_service）與設定頁檢查更新按鈕。"""
 from __future__ import annotations
 
+import subprocess
+import sys
+import time
 import zipfile
 from pathlib import Path
 
@@ -12,6 +15,7 @@ from src.services.updater_service import (
     UpdateError,
     extract_exe_from_zip,
     is_newer_version,
+    launch_replace_and_restart,
     parse_version_tuple,
     validate_download_url,
 )
@@ -68,3 +72,27 @@ def test_settings_page_has_update_button(tmp_path: Path):
     finally:
         page.close()
         page.deleteLater()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="更新腳本只在 Windows 執行")
+def test_replace_retries_while_locked_and_restarts(tmp_path: Path, monkeypatch):
+    """舊檔仍被占用時要重試到成功，且重啟時不沿用 PyInstaller 環境。"""
+    monkeypatch.setenv("TEMP", str(tmp_path))
+    monkeypatch.setattr("tempfile.tempdir", str(tmp_path))
+    old = tmp_path / "app.cmd"
+    new = tmp_path / "app.cmd.new"
+    out = tmp_path / "out.txt"
+    old.write_text("@echo old\r\n")
+    new.write_text(f'@>"{out}" echo reset=%PYINSTALLER_RESET_ENVIRONMENT%\r\n')
+    ended = subprocess.Popen(["cmd", "/c", "exit"])
+    ended.wait()
+
+    with open(old, "rb"):                       # 開啟中 → Move-Item 會失敗
+        launch_replace_and_restart(old, new, pid=ended.pid)
+        time.sleep(3)
+        assert new.exists() and not out.exists()
+    deadline = time.monotonic() + 30
+    while time.monotonic() < deadline and not (out.exists() and out.read_text().strip()):
+        time.sleep(0.2)
+    assert out.read_text().strip() == "reset=1"
+    assert not new.exists()

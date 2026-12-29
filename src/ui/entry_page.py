@@ -46,6 +46,7 @@ class EntryPage(QWidget):
     wms_scan_requested = Signal(str)
     SAVE_BANNER_MS = 5_000          # 存檔成功提示列顯示多久後自動隱藏
     WMS_PICK_TIMEOUT_MS = 12_000    # 背景 Chrome 未取件的提醒逾時
+    WMS_RESULT_TIMEOUT_MS = 75_000  # 取件後未回傳的逾時(須大於擴充功能各步驟逾時總和 65 秒)
     DOC_DUP_DEBOUNCE_MS = 300       # 出通單號即時重複比對的防抖時間
     RECENT_MAX = 5                  # 最近登打清單保留筆數(本次開啟程式後)
     RECENT_HEADERS = ("日期", "客戶", "出通單號", "數量", "箱數", "登錄時間")
@@ -74,6 +75,7 @@ class EntryPage(QWidget):
         self._dup_timer = QTimer(self)
         self._dup_timer.setSingleShot(True)
         self._dup_timer.timeout.connect(self._check_doc_duplicate)
+        self._wms_picked = ""           # 背景 Chrome 已取件、等待結果的條碼
         self._wms_wait_timer = QTimer(self)
         self._wms_wait_timer.setSingleShot(True)
         self._wms_wait_timer.timeout.connect(self._on_wms_scan_timeout)
@@ -519,12 +521,21 @@ class EntryPage(QWidget):
         code = self.wms_scan_edit.text().strip().upper()
         if not code:
             return
+        if self._wms_wait_timer.isActive():
+            self.wms_scan_edit.selectAll()
+            self.set_wms_scan_status(f"上一筆還在查詢中，{code} 尚未送出，請稍後再掃", "#C62828")
+            return
         self.wms_scan_edit.clear()
+        self._wms_picked = ""
         self.set_wms_scan_status(f"已送出 {code}，等待背景 Chrome 查詢...", "#0369A1")
         self._wms_wait_timer.start(self.WMS_PICK_TIMEOUT_MS)
         self.wms_scan_requested.emit(code)
 
     def _on_wms_scan_timeout(self) -> None:
+        if self._wms_picked:
+            self.set_wms_scan_status(
+                f"Chrome 未回傳結果（{self._wms_picked}），請重新掃描", "#C62828")
+            return
         self.set_wms_scan_status(
             "背景 Chrome 未回應（請確認已開啟 WMS QC報表查詢分頁並重新載入擴充功能）",
             "#C62828",
@@ -535,8 +546,14 @@ class EntryPage(QWidget):
         self.wms_scan_status.setStyleSheet(f"color:{color};")
 
     def mark_wms_scan_picked(self, barcode: str) -> None:
-        self._wms_wait_timer.stop()
+        self._wms_picked = barcode
+        self._wms_wait_timer.start(self.WMS_RESULT_TIMEOUT_MS)
         self.set_wms_scan_status(f"Chrome 查詢並匯出中：{barcode}...", "#0369A1")
+
+    def hold_wms_prefill(self, text: str) -> None:
+        """已收到 WMS 結果但暫不帶入(等待確認或使用者選擇保留)。"""
+        self._wms_wait_timer.stop()
+        self.set_wms_scan_status(text, "#C62828")
 
     def apply_prefill(
         self,
@@ -553,10 +570,9 @@ class EntryPage(QWidget):
             self.set_wms_scan_status(error, "#C62828")
             return
         self._check_day_rollover()
-        if customer:
-            self.customer_combo.setEditText(customer)
-        if doc_number:
-            self.doc_edit.setText(doc_number)
+        # 整筆換新：缺的欄位也要清空，避免新單號配到上一筆的客戶
+        self.customer_combo.setEditText(customer)
+        self.doc_edit.setText(doc_number)
         self.quantity_edit.setValue(quantity if quantity > 0 else 0)
         self.box_edit.setValue(boxes if boxes > 0 else 0)
         self.merged_box_edit.clear()
@@ -566,7 +582,14 @@ class EntryPage(QWidget):
             f"{quantity:,}" if quantity else "",
             f"{boxes}箱" if boxes else "",
         ) if p)
-        self.set_wms_scan_status(f"✓ 已帶入：{summary}", "#15803D")
+        missing = "、".join(name for name, value in (
+            ("客戶", customer), ("單號", doc_number),
+            ("數量", quantity > 0), ("箱數", boxes > 0),
+        ) if not value)
+        if missing:
+            self.set_wms_scan_status(f"已帶入：{summary}（WMS 查無{missing}，請手動填寫）", "#C62828")
+        else:
+            self.set_wms_scan_status(f"✓ 已帶入：{summary}", "#15803D")
 
     def clear_form(self):
         # 清空表單＝結束這一筆登打：取消待顯示提醒並重置提醒狀態。
