@@ -18,6 +18,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QFileDialog, QFormLayout,
                                QHBoxLayout, QLabel, QLineEdit, QMessageBox,
                                QPushButton, QVBoxLayout, QWidget)
+from qfluentwidgets import FluentIcon, PrimaryPushButton
 
 from src.ui import icons
 from src.services import keyword_service as kw
@@ -173,7 +174,7 @@ class SettingsPage(QWidget):
         self.version_lbl = QLabel(version_with_date())
         self.version_lbl.setObjectName("Hint")
         self.version_lbl.setToolTip(changelog_text(limit=3))
-        self.check_update_btn = QPushButton("檢查雲端更新")
+        self.check_update_btn = PrimaryPushButton(FluentIcon.UPDATE, "檢查雲端更新")
         self.check_update_btn.setCursor(Qt.PointingHandCursor)
         self.check_update_btn.setToolTip("連線至 GitHub Releases 檢查並下載最新版本。")
         self.check_update_btn.clicked.connect(self.check_for_updates)

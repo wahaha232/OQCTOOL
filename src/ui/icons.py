@@ -34,11 +34,11 @@ _cache: dict[tuple, QPixmap] = {}
 
 # 角色 → (淺色主題顏色, 深色主題顏色)
 ROLE_COLORS = {
-    "text": ("#1C2733", "#E6EAF0"),        # 一般按鈕：跟文字同色
-    "on_accent": ("#FFFFFF", "#FFFFFF"),   # 主色底按鈕(Primary)上的圖示
-    "nav": ("#DCE6F0", "#C7D1DC"),         # 側欄導覽(深色底)
-    "accent": ("#1F6FB2", "#3A8FD4"),      # 強調用(例如提示圖示)
-    "danger": ("#B42318", "#F97066"),      # 刪除等危險操作
+    "text": ("#1A1A1A", "#F3F3F3"),        # 一般按鈕：跟文字同色
+    "on_accent": ("#FFFFFF", "#0B1926"),   # 主色底按鈕(Primary)上的圖示
+    "nav": ("#1F2937", "#E6EAF0"),         # Win11 Fluent 側欄導覽(淺灰／深灰底)
+    "accent": ("#0078D4", "#60CDFF"),      # 強調用(Win11 Fluent 主色)
+    "danger": ("#C42B1C", "#FF99A4"),      # 刪除等危險操作
 }
 DISABLED_COLORS = ("#9AA4B0", "#6B7684")
 

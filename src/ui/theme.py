@@ -11,14 +11,14 @@ Theme (Light / Dark)
 """
 from __future__ import annotations
 
-LIGHT_ACCENT = "#1F6FB2"      # 深藍
-LIGHT_BG = "#F4F6FA"
+LIGHT_ACCENT = "#0078D4"      # Windows 11 Fluent 藍
+LIGHT_BG = "#F3F3F3"          # Win11 Mica 淺霧底
 LIGHT_CARD = "#FFFFFF"
-LIGHT_TEXT = "#1C2733"
-DARK_ACCENT = "#3A8FD4"
-DARK_BG = "#181C23"
-DARK_CARD = "#222731"
-DARK_TEXT = "#E6EAF0"
+LIGHT_TEXT = "#1A1A1A"
+DARK_ACCENT = "#60CDFF"       # Win11 Fluent 亮藍
+DARK_BG = "#202020"           # Win11 Mica 深炭底
+DARK_CARD = "#2B2B2B"
+DARK_TEXT = "#F3F3F3"
 
 COMMON_QSS = """
 QWidget { font-family: "Segoe UI", "Microsoft JhengHei UI", "Microsoft JhengHei", sans-serif;
@@ -64,59 +64,60 @@ QScrollBar::add-page, QScrollBar::sub-page { background: transparent; }
 # 深/淺色共用的「Surface / Border / Text / Secondary / Accent」色票(P0-4b)
 LIGHT_PALETTE = {
     "bg": LIGHT_BG, "card": LIGHT_CARD, "text": LIGHT_TEXT,
-    "secondary": "#5A6B7D", "border": "#DCE3EB",
+    "secondary": "#5F6368", "border": "#E5E5E5",
     "accent": LIGHT_ACCENT,
-    "hover": "#EAF1F7", "selected": "#D8E7F5", "disabled": "#9AA4B0",
-    "row_alt": "#FAFBFD",
-    # 2026/11 重新設計新增
-    "accent_hover": "#1B619E", "accent_pressed": "#17557F",
-    "accent_disabled_bg": "#A8BDD0", "accent_disabled_fg": "#EEF3F8",
-    "button": "#FFFFFF", "button_hover": "#F1F5F9", "button_pressed": "#E3E9F0",
-    "button_border": "#CBD5E0",
-    "input": "#FFFFFF", "input_border": "#C8D0DA", "input_disabled": "#EFF2F5",
-    "header": "#EEF3F8", "header_text": "#33475B", "header_hover": "#E2EBF4",
-    "grid": "#E8EDF2",
-    "sidebar": "#16324A", "sidebar_text": "#DCE6F0", "sidebar_muted": "#9FB3C6",
-    "nav_hover": "rgba(255,255,255,0.10)", "nav_checked": "rgba(255,255,255,0.16)",
-    "nav_bar": "#7CC0F5",
-    "indicator_border": "#47586B", "indicator_bg": "#FFFFFF",
-    "scroll": "#C3CDD8", "scroll_hover": "#A9B6C4",
-    "danger": "#B42318", "danger_hover_bg": "#FEF3F2", "danger_border": "#F3B8B2",
-    "status": "#EEF3F8",
-    "scan_bg": "#EDF5FC", "scan_border": "#BFD9F2",
-    "badge_bg": "#E1EFFA", "badge_fg": "#155799",
-    # v1.17.0 美術升級：微漸層側欄、柔和卡片底部陰影、主按鈕漸層、狀態橫幅
-    "sidebar_top": "#173856", "sidebar_bot": "#0F2438",
-    "card_shadow": "#CBD5E1",
-    "accent_top": "#267BC2", "accent_bot": "#195E99",
-    "ok_bg": "#ECFDF3", "ok_fg": "#166534", "ok_border": "#A7F3D0",
+    "hover": "#F0F4F9", "selected": "#E5F1FB", "disabled": "#9E9E9E",
+    "row_alt": "#FAFAFA",
+    "accent_hover": "#106EBE", "accent_pressed": "#005A9E",
+    "accent_disabled_bg": "#C7DDF0", "accent_disabled_fg": "#FFFFFF",
+    "button": "#FFFFFF", "button_hover": "#F9F9F9", "button_pressed": "#F0F0F0",
+    "button_border": "#D1D5DB",
+    "input": "#FFFFFF", "input_border": "#D1D5DB", "input_disabled": "#F5F5F5",
+    "header": "#F7F7F7", "header_text": "#4B5563", "header_hover": "#EEEEEE",
+    "grid": "#ECECEC",
+    # Win11 淺霧側邊欄（不再使用舊式硬色塊深藍）
+    "sidebar": "#EAEFF5", "sidebar_text": "#1A1A1A", "sidebar_muted": "#5F6368",
+    "nav_hover": "rgba(0,0,0,0.045)", "nav_checked": "rgba(0,120,212,0.11)",
+    "nav_checked_fg": "#005A9E",
+    "nav_bar": "#0078D4",
+    "indicator_border": "#6B7280", "indicator_bg": "#FFFFFF",
+    "scroll": "#C4C4C4", "scroll_hover": "#9E9E9E",
+    "danger": "#C42B1C", "danger_hover_bg": "#FDE7E9", "danger_border": "#F1AEB5",
+    "status": "#EAEFF5",
+    "scan_bg": "#EBF4FC", "scan_border": "#B8D8F5",
+    "badge_bg": "#DCEFFB", "badge_fg": "#005A9E",
+    "sidebar_top": "#EEF3F8", "sidebar_bot": "#E8EEF4",
+    "card_shadow": "#DCDCDC",
+    "accent_top": "#0078D4", "accent_bot": "#0067B8",
+    "ok_bg": "#DFF6DD", "ok_fg": "#107C10", "ok_border": "#A7E0A5",
 }
 DARK_PALETTE = {
     "bg": DARK_BG, "card": DARK_CARD, "text": DARK_TEXT,
-    "secondary": "#9AA7B6", "border": "#363E49",
+    "secondary": "#A6A6A6", "border": "#3A3A3A",
     "accent": DARK_ACCENT,
-    "hover": "#313945", "selected": "#2C3F55", "disabled": "#6B7684",
-    "row_alt": "#232830",
-    "accent_hover": "#4C9CDD", "accent_pressed": "#2F79B8",
-    "accent_disabled_bg": "#3A4654", "accent_disabled_fg": "#7C8794",
-    "button": "#323945", "button_hover": "#3B4351", "button_pressed": "#2B313B",
-    "button_border": "#46505E",
-    "input": "#20252D", "input_border": "#45515F", "input_disabled": "#232830",
-    "header": "#2B313B", "header_text": "#C7D1DC", "header_hover": "#353D49",
-    "grid": "#343C47",
-    "sidebar": "#12161C", "sidebar_text": "#C7D1DC", "sidebar_muted": "#7F8C9B",
-    "nav_hover": "rgba(255,255,255,0.07)", "nav_checked": "rgba(58,143,212,0.22)",
-    "nav_bar": DARK_ACCENT,
-    "indicator_border": "#9AA7B6", "indicator_bg": "#2B313B",
-    "scroll": "#4A5563", "scroll_hover": "#5C6877",
-    "danger": "#F97066", "danger_hover_bg": "#3A2526", "danger_border": "#7A3A36",
-    "status": "#22272F",
-    "scan_bg": "#1C2938", "scan_border": "#2F4B6B",
-    "badge_bg": "#23384E", "badge_fg": "#8BC4F5",
-    "sidebar_top": "#141922", "sidebar_bot": "#0D1117",
-    "card_shadow": "#14181F",
-    "accent_top": "#459AE0", "accent_bot": "#2D7CBF",
-    "ok_bg": "#142B22", "ok_fg": "#6EE7B7", "ok_border": "#1F4E3B",
+    "hover": "#323232", "selected": "#263B4D", "disabled": "#707070",
+    "row_alt": "#262626",
+    "accent_hover": "#4CC2FF", "accent_pressed": "#38B6FF",
+    "accent_disabled_bg": "#3A4654", "accent_disabled_fg": "#8A94A0",
+    "button": "#333333", "button_hover": "#3C3C3C", "button_pressed": "#2A2A2A",
+    "button_border": "#484848",
+    "input": "#272727", "input_border": "#484848", "input_disabled": "#242424",
+    "header": "#2D2D2D", "header_text": "#CFCFCF", "header_hover": "#383838",
+    "grid": "#343434",
+    "sidebar": "#1C1C1C", "sidebar_text": "#F3F3F3", "sidebar_muted": "#9E9E9E",
+    "nav_hover": "rgba(255,255,255,0.06)", "nav_checked": "rgba(96,205,255,0.14)",
+    "nav_checked_fg": "#FFFFFF",
+    "nav_bar": "#60CDFF",
+    "indicator_border": "#9E9E9E", "indicator_bg": "#2B2B2B",
+    "scroll": "#555555", "scroll_hover": "#707070",
+    "danger": "#FF99A4", "danger_hover_bg": "#442726", "danger_border": "#8E3B3B",
+    "status": "#1C1C1C",
+    "scan_bg": "#1F2D3A", "scan_border": "#2E4D6B",
+    "badge_bg": "#233C52", "badge_fg": "#7DD3FC",
+    "sidebar_top": "#1E1E1E", "sidebar_bot": "#181818",
+    "card_shadow": "#141414",
+    "accent_top": "#60CDFF", "accent_bot": "#4CC2FF",
+    "ok_bg": "#1E3323", "ok_fg": "#6CCB5F", "ok_border": "#2E5438",
 }
 
 
@@ -126,6 +127,13 @@ def palette(dark: bool) -> dict:
 
 
 def apply_theme(app, dark: bool):
+    # v2.0.0：同步驅動 PySide6-Fluent-Widgets 主題與 Win11 強調色
+    try:
+        from qfluentwidgets import Theme, setTheme, setThemeColor
+        setTheme(Theme.DARK if dark else Theme.LIGHT)
+        setThemeColor(DARK_ACCENT if dark else LIGHT_ACCENT)
+    except Exception:                       # pragma: no cover - 防禦性
+        pass
     if dark:
         palette_qss = _build_dark()
     else:
@@ -190,6 +198,7 @@ QLabel#SaveBanner {{ background: {p['ok_bg']}; color: {p['ok_fg']};
 QFrame#Sidebar {{
   background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
     stop:0 {p['sidebar_top']}, stop:1 {p['sidebar_bot']});
+  border-right: 1px solid {p['border']};
 }}
 QFrame#Sidebar QLabel {{ background: transparent; color: {p['sidebar_text']}; }}
 QFrame#Sidebar QLabel#BrandVersion {{ color: {p['sidebar_muted']}; }}
@@ -213,12 +222,12 @@ QPushButton#Danger:hover {{ background: {p['danger_hover_bg']}; }}
 QPushButton#Nav {{ background: transparent; color: {p['sidebar_text']}; border: none;
   border-left: 3px solid transparent; text-align: left; padding: 9px 12px; }}
 QPushButton#Nav:hover {{ background: {p['nav_hover']}; }}
-QPushButton#Nav:checked {{ background: {p['nav_checked']}; color: white; border-left: 3px solid {p['nav_bar']}; }}
+QPushButton#Nav:checked {{ background: {p['nav_checked']}; color: {p['nav_checked_fg']}; border-left: 3px solid {p['nav_bar']}; }}
 QPushButton#Nav:checked:hover {{ background: {p['nav_checked']}; }}
 QPushButton#ThemeBtn {{ background: transparent; color: {p['sidebar_text']};
-  border: 1px solid rgba(255,255,255,0.25); }}
+  border: 1px solid {p['border']}; }}
 QPushButton#ThemeBtn:hover {{ background: {p['nav_hover']}; }}
-QPushButton#ThemeBtn:disabled {{ background: {p['nav_checked']}; color: white;
+QPushButton#ThemeBtn:disabled {{ background: {p['nav_checked']}; color: {p['nav_checked_fg']};
   border: 1px solid {p['nav_bar']}; }}
 QLineEdit, QComboBox, QDateEdit, QSpinBox {{
   background: {p['input']}; border: 1.5px solid {p['input_border']}; color: {p['text']};

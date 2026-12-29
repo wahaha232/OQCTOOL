@@ -150,8 +150,23 @@ class MainWindow(QMainWindow):
         self._setup_system_tray()
         self._setup_day_guard()
         self._setup_local_bridge()
+        self._apply_win11_titlebar(current_theme == "dark")
         # 舊版報告類型規則只檢查一次(第一次顯示視窗後)，避免啟動時擋住畫面。
         self._legacy_rules_checked = False
+
+    def _apply_win11_titlebar(self, dark: bool) -> None:
+        """在 Windows 10/11 上同步原生視窗標題列的深／淺色模式。"""
+        import ctypes
+        import sys
+        if sys.platform != "win32":
+            return
+        try:
+            hwnd = int(self.winId())
+            val = ctypes.c_int(1 if dark else 0)
+            ctypes.windll.dwmapi.DwmSetWindowAttribute(
+                hwnd, 20, ctypes.byref(val), ctypes.sizeof(val))
+        except Exception:                       # pragma: no cover - 舊系統或 offscreen
+            pass
 
     def showEvent(self, event):                 # noqa: N802 - Qt 命名
         super().showEvent(event)
@@ -418,6 +433,7 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, "設定未儲存", SAVE_FAILED_TEXT)
             return
         apply_theme(QApplication.instance(), theme == "dark")
+        self._apply_win11_titlebar(theme == "dark")
         self._mark_active_theme(theme)
         self.refresh_all_pages()
 

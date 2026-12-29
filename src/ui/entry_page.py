@@ -10,11 +10,13 @@ from datetime import datetime
 from PySide6.QtCore import QDate, QTimer, QStringListModel, Qt, Signal
 from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QButtonGroup,
-                               QCheckBox, QComboBox, QCompleter, QFrame,
+                               QComboBox, QCompleter, QFrame,
                                QGridLayout, QHBoxLayout, QHeaderView, QLabel,
-                               QLineEdit, QMessageBox, QPushButton,
-                               QRadioButton, QTableWidget, QTableWidgetItem,
+                               QLineEdit, QMessageBox, QTableWidgetItem,
                                QToolButton, QVBoxLayout, QWidget)
+from qfluentwidgets import (CardWidget, CheckBox, FluentIcon, InfoBar,
+                            InfoBarPosition, LineEdit, PrimaryPushButton,
+                            PushButton, RadioButton, SwitchButton, TableWidget)
 
 from src.ui import icons
 from src.models.oqc_record import OQCRecord
@@ -155,21 +157,22 @@ class EntryPage(QWidget):
         self.save_banner.hide()
         root.addWidget(self.save_banner)
 
-        # WMS 條碼快掃列（v1.16.0 強化為獨立強調卡，狀態獨立一行不擠壓輸入框）
-        scan_card = QFrame()
+        # WMS 條碼快掃列（v2.0.0 PySide6-Fluent-Widgets 元件）
+        scan_card = CardWidget()
         scan_card.setObjectName("ScanCard")
         scan_outer = QVBoxLayout(scan_card)
-        scan_outer.setContentsMargins(14, 10, 14, 10)
+        scan_outer.setContentsMargins(16, 12, 16, 12)
         scan_outer.setSpacing(6)
         scan_lay = QHBoxLayout()
         scan_lay.setSpacing(10)
         scan_lbl = QLabel("條碼快掃 (WMS)")
         scan_lbl.setObjectName("FieldLabel")
-        self.wms_scan_edit = QLineEdit()
+        self.wms_scan_edit = LineEdit()
+        self.wms_scan_edit.setClearButtonEnabled(True)
         self.wms_scan_edit.setPlaceholderText(
             "掃描條碼按 Enter（例：SCO-220-27T1A0111），自動查 WMS、匯出 Excel 並帶入下方欄位")
         self.wms_scan_edit.returnPressed.connect(self._on_wms_scan_submit)
-        self.wms_scan_btn = QPushButton("WMS 查詢")
+        self.wms_scan_btn = PrimaryPushButton(FluentIcon.SEARCH, "WMS 查詢")
         self.wms_scan_btn.setCursor(Qt.PointingHandCursor)
         self.wms_scan_btn.clicked.connect(self._on_wms_scan_submit)
         scan_lay.addWidget(scan_lbl)
@@ -182,7 +185,7 @@ class EntryPage(QWidget):
         scan_outer.addWidget(self.wms_scan_status)
         root.addWidget(scan_card)
 
-        container = QFrame()
+        container = CardWidget()
         container.setObjectName("Card")
         root.addWidget(container)
 
@@ -209,7 +212,7 @@ class EntryPage(QWidget):
         stamp_lbl = QLabel("登錄時間")
         stamp_lbl.setObjectName("FieldLabel")
         date_row.addWidget(stamp_lbl)
-        self.created_at_edit = QLineEdit()
+        self.created_at_edit = LineEdit()
         self.created_at_edit.setReadOnly(True)
         self.created_at_edit.setObjectName("CreatedAtDisplay")
         date_row.addWidget(self.created_at_edit, 1)
@@ -231,8 +234,7 @@ class EntryPage(QWidget):
         cust_row = QHBoxLayout()
         cust_row.setSpacing(8)
         cust_row.addWidget(self.customer_combo, 1)
-        self.add_reminder_btn = QPushButton("加入提醒")
-        icons.set_icon(self.add_reminder_btn, "reminder")
+        self.add_reminder_btn = PushButton(FluentIcon.RINGER, "加入提醒")
         self.add_reminder_btn.setToolTip(
             "把目前輸入的客戶名稱加入關鍵字警告清單"
             "（範圍＝客戶名稱、完全符合（不分大小寫））。")
@@ -249,7 +251,8 @@ class EntryPage(QWidget):
 
         doc_box = QVBoxLayout()
         doc_box.setSpacing(3)
-        self.doc_edit = QLineEdit()
+        self.doc_edit = LineEdit()
+        self.doc_edit.setClearButtonEnabled(True)
         self.doc_edit.setPlaceholderText("例：SCO-221-26A0001")
         self.doc_edit.textChanged.connect(self._on_doc_changed)
         self.doc_edit.textEdited.connect(self._on_user_typing)
@@ -269,6 +272,7 @@ class EntryPage(QWidget):
         comp_top.setSpacing(8)
         comp_lbl = QLabel("公司別")
         comp_lbl.setObjectName("FieldLabel")
+        # 保留 QLineEdit 以確保 QCompleter.complete() 在 Windows/offscreen 穩定彈出
         self.company_display = QLineEdit()
         self.company_display.setReadOnly(True)
         self.company_display.setPlaceholderText("尚未判別")
@@ -294,8 +298,8 @@ class EntryPage(QWidget):
         self._field_label(grid, 3, "出口／國內")
         ship = QHBoxLayout()
         ship.setSpacing(6)
-        self.radio_export = QRadioButton("出口")
-        self.radio_domestic = QRadioButton("國內")
+        self.radio_export = RadioButton("出口")
+        self.radio_domestic = RadioButton("國內")
         ship.addWidget(self.radio_export)
         ship.addWidget(self.radio_domestic)
         ship.addSpacing(20)
@@ -303,8 +307,8 @@ class EntryPage(QWidget):
         ship_trans_lbl.setObjectName("FieldLabel")
         ship.addWidget(ship_trans_lbl)
         ship.addSpacing(6)
-        self.radio_air = QRadioButton("AIR")
-        self.radio_boat = QRadioButton("BOAT")
+        self.radio_air = RadioButton("AIR")
+        self.radio_boat = RadioButton("BOAT")
         ship.addWidget(self.radio_air)
         ship.addWidget(self.radio_boat)
         ship.addStretch(1)
@@ -323,8 +327,8 @@ class EntryPage(QWidget):
         # 列 4：報告類型(非必填：並非每家客戶都隨貨附報告，可留空)
         self._field_label(grid, 4, "報告類型（非必填）")
         rep = QHBoxLayout()
-        self.chk_paper = QCheckBox("紙本")
-        self.chk_electronic = QCheckBox("電子")
+        self.chk_paper = CheckBox("紙本")
+        self.chk_electronic = CheckBox("電子")
         rep.addWidget(self.chk_paper)
         rep.addWidget(self.chk_electronic)
         rep.addStretch(1)
@@ -358,7 +362,7 @@ class EntryPage(QWidget):
         num_row.addSpacing(16)
         num_row.addWidget(QLabel("併箱"))
         num_row.addSpacing(2)
-        self.merged_box_edit = QLineEdit()
+        self.merged_box_edit = LineEdit()
         self.merged_box_edit.setPlaceholderText("代號(留空=不併箱)")
         self.merged_box_edit.setMaxLength(12)
         self.merged_box_edit.setFixedWidth(136)
@@ -371,23 +375,23 @@ class EntryPage(QWidget):
 
         root.addStretch(1)
         btn_row = QHBoxLayout()
-        btn_row.setSpacing(8)
-        self.save_btn = QPushButton("儲存紀錄 (Ctrl+S)")
-        icons.set_icon(self.save_btn, "save", role="on_accent")
+        btn_row.setSpacing(10)
+        self.save_btn = PrimaryPushButton(FluentIcon.SAVE, "儲存紀錄 (Ctrl+S)")
         self.save_btn.setObjectName("Primary")
         self.save_btn.clicked.connect(self.save_record)
-        self.clear_btn = QPushButton("清空")
-        icons.set_icon(self.clear_btn, "clear")
+        self.clear_btn = PushButton(FluentIcon.DELETE, "清空")
         self.clear_btn.clicked.connect(self.clear_form)
-        # 連續登打：存檔後保留客戶與出貨別(記在設定，預設不勾)
-        self.keep_fields_chk = QCheckBox("存檔後保留客戶與出貨別")
+        # 連續登打：Win11 滑動開關 SwitchButton（存檔後保留客戶與出貨別）
+        self.keep_fields_chk = SwitchButton()
+        self.keep_fields_chk.setOnText("存檔後保留客戶與出貨別")
+        self.keep_fields_chk.setOffText("存檔後保留客戶與出貨別")
         self.keep_fields_chk.setToolTip(
-            "勾選時，存檔後保留：客戶名稱、出口／國內、運送方式、報告類型、日期；\n"
+            "開啟時，存檔後保留：客戶名稱、出口／國內、運送方式、報告類型、日期；\n"
             "清空：出通單號、數量、箱數、併箱，游標移到出通單號。\n"
             "按「清空」按鈕一律全部清空。")
         self.keep_fields_chk.setChecked(
             self.context.settings.get_bool(KEEP_FIELDS_KEY, False))
-        self.keep_fields_chk.toggled.connect(self._on_keep_fields_toggled)
+        self.keep_fields_chk.checkedChanged.connect(self._on_keep_fields_toggled)
         btn_row.addWidget(self.keep_fields_chk)
         btn_row.addStretch(1)
         btn_row.addWidget(self.clear_btn)
@@ -411,7 +415,11 @@ class EntryPage(QWidget):
         head.addStretch(1)
         root.addLayout(head)
 
-        self.recent_table = QTableWidget(0, len(self.RECENT_HEADERS))
+        self.recent_table = TableWidget(self)
+        self.recent_table.setRowCount(0)
+        self.recent_table.setColumnCount(len(self.RECENT_HEADERS))
+        self.recent_table.setBorderVisible(True)
+        self.recent_table.setBorderRadius(8)
         self.recent_table.setObjectName("RecentTable")
         self.recent_table.setHorizontalHeaderLabels(list(self.RECENT_HEADERS))
         self.recent_table.verticalHeader().setVisible(False)

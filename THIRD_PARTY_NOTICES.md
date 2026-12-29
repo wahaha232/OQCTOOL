@@ -32,3 +32,11 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
+
+---
+
+## PySide6-Fluent-Widgets / PySideSix-Frameless-Window
+
+- **專案**：https://github.com/zhiyiYo/PyQt-Fluent-Widgets
+- **版本**：`PySide6-Fluent-Widgets 1.11.1`（GPLv3）、`PySideSix-Frameless-Window 0.8.2`（LGPLv3）
+- **用途**：提供 Windows 11 Fluent Design（WinUI 3）風格卡片、按鈕、輸入框、滑動開關與表格元件（自 v2.0.0 起導入）。
