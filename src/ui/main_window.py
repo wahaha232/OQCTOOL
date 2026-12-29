@@ -149,6 +149,7 @@ class MainWindow(QMainWindow):
         self.switch_page(0)
         self._setup_system_tray()
         self._setup_day_guard()
+        self._setup_local_bridge()
         # 舊版報告類型規則只檢查一次(第一次顯示視窗後)，避免啟動時擋住畫面。
         self._legacy_rules_checked = False
 
@@ -284,10 +285,42 @@ class MainWindow(QMainWindow):
             self._quit_confirmed = True
             QApplication.instance().quit()
 
+    def _setup_local_bridge(self):
+        """啟動本機 127.0.0.1 橋接端點，接收 WMS 擴充功能推送的單號／客戶／數量／箱數。"""
+        from src.services.local_bridge import LocalBridgeServer
+        self._local_bridge = LocalBridgeServer(
+            on_prefill=self.apply_external_prefill, parent=self)
+        self._local_bridge.start()
+
+    def apply_external_prefill(self, payload: dict) -> None:
+        """將外部推送的資料帶入快速登打頁，並於狀態列提示（不搶焦點）。"""
+        doc_number = str(payload.get("doc_number") or "").strip()
+        customer = str(payload.get("customer") or "").strip()
+        quantity = int(payload.get("quantity") or 0)
+        boxes = int(payload.get("boxes") or 0)
+        self.switch_page(self.pages.index(self.entry))
+        self.entry.apply_prefill(
+            doc_number=doc_number,
+            customer=customer,
+            quantity=quantity,
+            boxes=boxes,
+        )
+        parts = [p for p in (
+            doc_number,
+            f"客戶 {customer}" if customer else "",
+            f"數量 {quantity:,}" if quantity else "",
+            f"箱數 {boxes}" if boxes else "",
+        ) if p]
+        self.statusBar().showMessage(
+            f"已從 WMS 帶入：{' / '.join(parts)}", 8000)
+        QApplication.alert(self, 0)
+
     def closeEvent(self, event):                      # noqa: N802
         confirmed = getattr(self, "_quit_confirmed", False)
         self._quit_confirmed = False            # 用過即重置，避免殘留到下一次關閉
         if confirmed or self.confirm_discard_unsaved():
+            if hasattr(self, "_local_bridge"):
+                self._local_bridge.stop()
             if hasattr(self, "_day_timer"):
                 self._day_timer.stop()
             tray = getattr(self, "_tray", None)

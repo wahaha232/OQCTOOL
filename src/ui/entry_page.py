@@ -487,6 +487,24 @@ class EntryPage(QWidget):
         return bool(self.customer_combo.currentText().strip()
                     and not self.keep_fields_chk.isChecked())
 
+    def apply_prefill(
+        self,
+        *,
+        doc_number: str = "",
+        customer: str = "",
+        quantity: int = 0,
+        boxes: int = 0,
+    ) -> None:
+        """由外部（如 WMS 條碼擴充功能）自動帶入快速登打欄位。"""
+        self._check_day_rollover()
+        if customer:
+            self.customer_combo.setEditText(customer)
+        if doc_number:
+            self.doc_edit.setText(doc_number)
+        self.quantity_edit.setValue(quantity if quantity > 0 else 0)
+        self.box_edit.setValue(boxes if boxes > 0 else 0)
+        self.merged_box_edit.clear()
+
     def clear_form(self):
         # 清空表單＝結束這一筆登打：取消待顯示提醒並重置提醒狀態。
         self._reminder_timer.stop()
