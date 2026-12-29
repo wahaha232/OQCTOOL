@@ -286,16 +286,25 @@ class MainWindow(QMainWindow):
             QApplication.instance().quit()
 
     def _setup_local_bridge(self):
-        """啟動本機 127.0.0.1 橋接端點，接收 WMS 擴充功能推送的單號／客戶／數量／箱數。"""
+        """啟動本機 127.0.0.1 橋接端點，支援雙向串接 WMS 條碼擴充功能。"""
         from src.services.local_bridge import LocalBridgeServer
         self._local_bridge = LocalBridgeServer(
-            on_prefill=self.apply_external_prefill, parent=self)
+            on_prefill=self.apply_external_prefill,
+            on_scan_picked=self.entry.mark_wms_scan_picked,
+            parent=self,
+        )
+        self.entry.wms_scan_requested.connect(self._on_wms_scan_requested)
         self._local_bridge.start()
+
+    def _on_wms_scan_requested(self, barcode: str) -> None:
+        self._local_bridge.queue_scan(barcode)
+        self.statusBar().showMessage(f"已送出 WMS 條碼查詢：{barcode}", 4000)
 
     def apply_external_prefill(self, payload: dict) -> None:
         """將外部推送的資料帶入快速登打頁，並於狀態列提示（不搶焦點）。"""
         doc_number = str(payload.get("doc_number") or "").strip()
         customer = str(payload.get("customer") or "").strip()
+        error = str(payload.get("error") or "").strip()
         quantity = int(payload.get("quantity") or 0)
         boxes = int(payload.get("boxes") or 0)
         self.switch_page(self.pages.index(self.entry))
@@ -304,15 +313,19 @@ class MainWindow(QMainWindow):
             customer=customer,
             quantity=quantity,
             boxes=boxes,
+            error=error,
         )
-        parts = [p for p in (
-            doc_number,
-            f"客戶 {customer}" if customer else "",
-            f"數量 {quantity:,}" if quantity else "",
-            f"箱數 {boxes}" if boxes else "",
-        ) if p]
-        self.statusBar().showMessage(
-            f"已從 WMS 帶入：{' / '.join(parts)}", 8000)
+        if error:
+            self.statusBar().showMessage(f"WMS 查詢提示：{error}", 8000)
+        else:
+            parts = [p for p in (
+                doc_number,
+                f"客戶 {customer}" if customer else "",
+                f"數量 {quantity:,}" if quantity else "",
+                f"箱數 {boxes}" if boxes else "",
+            ) if p]
+            self.statusBar().showMessage(
+                f"已從 WMS 帶入：{' / '.join(parts)}", 8000)
         QApplication.alert(self, 0)
 
     def closeEvent(self, event):                      # noqa: N802

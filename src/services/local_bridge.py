@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import socket
+import time
 from typing import Callable
 
 from PySide6.QtCore import QObject, QTimer
@@ -79,6 +80,7 @@ def sanitize_prefill_payload(data: object) -> dict | None:
         return None
     doc_number = str(data.get("doc_number") or "").strip()
     customer = str(data.get("customer") or "").strip()
+    error = str(data.get("error") or "").strip()
     try:
         quantity = max(0, int(float(data.get("quantity") or 0)))
     except (TypeError, ValueError):
@@ -87,14 +89,18 @@ def sanitize_prefill_payload(data: object) -> dict | None:
         boxes = max(0, int(float(data.get("boxes") or 0)))
     except (TypeError, ValueError):
         boxes = 0
-    if not (doc_number or customer or quantity or boxes):
+    if not (doc_number or customer or quantity or boxes or error):
         return None
     return {
         "doc_number": doc_number,
         "customer": customer,
         "quantity": quantity,
         "boxes": boxes,
+        "error": error,
     }
+
+
+SCAN_TTL_SECONDS = 30.0
 
 
 class LocalBridgeServer(QObject):
@@ -103,18 +109,45 @@ class LocalBridgeServer(QObject):
     def __init__(
         self,
         on_prefill: Callable[[dict], None],
+        on_scan_picked: Callable[[str], None] | None = None,
         host: str = DEFAULT_HOST,
         port: int = DEFAULT_PORT,
         parent: QObject | None = None,
     ):
         super().__init__(parent)
         self._on_prefill = on_prefill
+        self._on_scan_picked = on_scan_picked
         self._host = host
         self._port = port
         self._sock: socket.socket | None = None
+        self._pending_scan: dict | None = None
+        self._scan_seq = 0
         self._timer = QTimer(self)
         self._timer.setInterval(POLL_INTERVAL_MS)
         self._timer.timeout.connect(self._poll)
+
+    def queue_scan(self, barcode: str) -> int:
+        """排入一筆待由背景 Chrome 執行的 WMS 條碼查詢，回傳序號。"""
+        code = str(barcode or "").strip().upper()
+        if not code:
+            return 0
+        self._scan_seq += 1
+        self._pending_scan = {
+            "id": self._scan_seq,
+            "barcode": code,
+            "queued_at": time.monotonic(),
+        }
+        return self._scan_seq
+
+    def pop_next_scan(self) -> dict | None:
+        """取出並清空待查條碼（逾時則自動丟棄）。"""
+        item = self._pending_scan
+        if item is None:
+            return None
+        self._pending_scan = None
+        if time.monotonic() - item["queued_at"] > SCAN_TTL_SECONDS:
+            return None
+        return {"id": item["id"], "barcode": item["barcode"]}
 
     @property
     def port(self) -> int:
@@ -218,6 +251,15 @@ class LocalBridgeServer(QObject):
 
         if method == "GET" and path == "/health":
             return _build_http_response("200 OK", {"ok": True, "app": "OQCTOOL"}, origin)
+
+        if method == "GET" and path == "/next-scan":
+            scan = self.pop_next_scan()
+            if scan is not None and self._on_scan_picked is not None:
+                try:
+                    self._on_scan_picked(scan["barcode"])
+                except Exception as exc:              # noqa: BLE001
+                    log.debug("on_scan_picked 回呼異常: %s", exc)
+            return _build_http_response("200 OK", {"ok": True, "scan": scan}, origin)
 
         if method == "POST" and path == "/prefill":
             try:

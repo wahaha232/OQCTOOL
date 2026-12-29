@@ -41,6 +41,14 @@ def test_sanitize_prefill_payload():
         "customer": "和碩(ASU)",
         "quantity": 1770000,
         "boxes": 11,
+        "error": "",
+    }
+    assert sanitize_prefill_payload({"doc_number": "LIP-1", "error": "查無資料"}) == {
+        "doc_number": "LIP-1",
+        "customer": "",
+        "quantity": 0,
+        "boxes": 0,
+        "error": "查無資料",
     }
     assert sanitize_prefill_payload({}) is None
     assert sanitize_prefill_payload("invalid") is None
@@ -88,7 +96,25 @@ def test_local_bridge_http_flow():
             "customer": "和碩(ASU)",
             "quantity": 1770000,
             "boxes": 11,
+            "error": "",
         }]
+
+        # 2b. Queue scan & poll via GET /next-scan (consumed once)
+        picked: list[str] = []
+        server._on_scan_picked = picked.append
+        assert server.queue_scan("  sco-220-27t1a0111 ") > 0
+        next_req = (
+            b"GET /next-scan HTTP/1.1\r\n"
+            b"Host: 127.0.0.1\r\n"
+            b"Origin: http://192.168.25.245\r\n\r\n"
+        )
+        res1 = _send_raw_http(server.port, next_req, server).decode("utf-8")
+        assert res1.startswith("HTTP/1.1 200 OK")
+        assert '"barcode": "SCO-220-27T1A0111"' in res1
+        assert picked == ["SCO-220-27T1A0111"]
+
+        res2 = _send_raw_http(server.port, next_req, server).decode("utf-8")
+        assert '"scan": null' in res2
 
         # 3. Forbidden origin rejected
         bad_origin = (
@@ -122,6 +148,16 @@ def test_entry_page_apply_prefill(tmp_path):
         assert page.customer_combo.currentText() == "和碩(ASU)"
         assert page.quantity_edit.value() == 1770000
         assert page.box_edit.value() == 11
+
+        emitted: list[str] = []
+        page.wms_scan_requested.connect(emitted.append)
+        page.wms_scan_edit.setText("sco-220-27t1a0111")
+        page._on_wms_scan_submit()
+        assert emitted == ["SCO-220-27T1A0111"]
+        assert page.wms_scan_edit.text() == ""
+
+        page.apply_prefill(error="查無資料：LIP-1")
+        assert "查無資料" in page.wms_scan_status.text()
     finally:
         page.close()
         page.deleteLater()

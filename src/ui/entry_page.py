@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from PySide6.QtCore import QDate, QTimer, QStringListModel, Qt
+from PySide6.QtCore import QDate, QTimer, QStringListModel, Qt, Signal
 from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QButtonGroup,
                                QCheckBox, QComboBox, QCompleter, QFrame,
@@ -43,7 +43,9 @@ KEEP_FIELDS_KEY = "entry_keep_fields"
 
 
 class EntryPage(QWidget):
+    wms_scan_requested = Signal(str)
     SAVE_BANNER_MS = 5_000          # 存檔成功提示列顯示多久後自動隱藏
+    WMS_PICK_TIMEOUT_MS = 12_000    # 背景 Chrome 未取件的提醒逾時
     DOC_DUP_DEBOUNCE_MS = 300       # 出通單號即時重複比對的防抖時間
     RECENT_MAX = 5                  # 最近登打清單保留筆數(本次開啟程式後)
     RECENT_HEADERS = ("日期", "客戶", "出通單號", "數量", "箱數", "登錄時間")
@@ -72,6 +74,9 @@ class EntryPage(QWidget):
         self._dup_timer = QTimer(self)
         self._dup_timer.setSingleShot(True)
         self._dup_timer.timeout.connect(self._check_doc_duplicate)
+        self._wms_wait_timer = QTimer(self)
+        self._wms_wait_timer.setSingleShot(True)
+        self._wms_wait_timer.timeout.connect(self._on_wms_scan_timeout)
         self._build()
         self._install_shortcuts()
         self._setup_day_rollover()
@@ -148,6 +153,29 @@ class EntryPage(QWidget):
             "font-weight:bold;}")
         self.save_banner.hide()
         root.addWidget(self.save_banner)
+
+        # WMS 條碼快掃列（v1.13.1 做法 A）：掃條碼按 Enter → 交由背景 Chrome 查詢與匯出
+        scan_card = QFrame()
+        scan_card.setObjectName("Card")
+        scan_lay = QHBoxLayout(scan_card)
+        scan_lay.setContentsMargins(12, 8, 12, 8)
+        scan_lay.setSpacing(8)
+        scan_lbl = QLabel("條碼快掃 (WMS)")
+        scan_lbl.setObjectName("FieldLabel")
+        self.wms_scan_edit = QLineEdit()
+        self.wms_scan_edit.setPlaceholderText(
+            "掃描條碼按 Enter（例：SCO-220-27T1A0111），由背景 Chrome 查 WMS、匯出 Excel 並帶入下方欄位")
+        self.wms_scan_edit.returnPressed.connect(self._on_wms_scan_submit)
+        self.wms_scan_btn = QPushButton("WMS 查詢")
+        self.wms_scan_btn.setCursor(Qt.PointingHandCursor)
+        self.wms_scan_btn.clicked.connect(self._on_wms_scan_submit)
+        self.wms_scan_status = QLabel("待掃描")
+        self.wms_scan_status.setObjectName("Hint")
+        scan_lay.addWidget(scan_lbl)
+        scan_lay.addWidget(self.wms_scan_edit, 1)
+        scan_lay.addWidget(self.wms_scan_btn)
+        scan_lay.addWidget(self.wms_scan_status)
+        root.addWidget(scan_card)
 
         container = QFrame()
         container.setObjectName("Card")
@@ -487,6 +515,29 @@ class EntryPage(QWidget):
         return bool(self.customer_combo.currentText().strip()
                     and not self.keep_fields_chk.isChecked())
 
+    def _on_wms_scan_submit(self) -> None:
+        code = self.wms_scan_edit.text().strip().upper()
+        if not code:
+            return
+        self.wms_scan_edit.clear()
+        self.set_wms_scan_status(f"已送出 {code}，等待背景 Chrome 查詢...", "#0369A1")
+        self._wms_wait_timer.start(self.WMS_PICK_TIMEOUT_MS)
+        self.wms_scan_requested.emit(code)
+
+    def _on_wms_scan_timeout(self) -> None:
+        self.set_wms_scan_status(
+            "背景 Chrome 未回應（請確認已開啟 WMS QC報表查詢分頁並重新載入擴充功能）",
+            "#C62828",
+        )
+
+    def set_wms_scan_status(self, text: str, color: str = "#475569") -> None:
+        self.wms_scan_status.setText(text)
+        self.wms_scan_status.setStyleSheet(f"color:{color};")
+
+    def mark_wms_scan_picked(self, barcode: str) -> None:
+        self._wms_wait_timer.stop()
+        self.set_wms_scan_status(f"Chrome 查詢並匯出中：{barcode}...", "#0369A1")
+
     def apply_prefill(
         self,
         *,
@@ -494,8 +545,13 @@ class EntryPage(QWidget):
         customer: str = "",
         quantity: int = 0,
         boxes: int = 0,
+        error: str = "",
     ) -> None:
         """由外部（如 WMS 條碼擴充功能）自動帶入快速登打欄位。"""
+        self._wms_wait_timer.stop()
+        if error:
+            self.set_wms_scan_status(error, "#C62828")
+            return
         self._check_day_rollover()
         if customer:
             self.customer_combo.setEditText(customer)
@@ -504,6 +560,13 @@ class EntryPage(QWidget):
         self.quantity_edit.setValue(quantity if quantity > 0 else 0)
         self.box_edit.setValue(boxes if boxes > 0 else 0)
         self.merged_box_edit.clear()
+        summary = " / ".join(p for p in (
+            doc_number,
+            customer,
+            f"{quantity:,}" if quantity else "",
+            f"{boxes}箱" if boxes else "",
+        ) if p)
+        self.set_wms_scan_status(f"✓ 已帶入：{summary}", "#15803D")
 
     def clear_form(self):
         # 清空表單＝結束這一筆登打：取消待顯示提醒並重置提醒狀態。
