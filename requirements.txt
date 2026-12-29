@@ -4,10 +4,9 @@
 # 只用 QtCore/QtGui/QtWidgets → Essentials 即可(不含 Addons，打包較小)
 PySide6-Essentials==6.11.2
 openpyxl==3.1.5
-# v2.0.0 Fluent UI 相依（PySide6-Fluent-Widgets==1.11.1 與 PySideSix-Frameless-Window==0.8.2
-# 於 CI 以 --no-deps 安裝，避免拉入完整 PySide6 Addons）
+# v2.0.0 Fluent UI 相依（Windows 專用的 pywin32==311 與 --no-deps 的
+# PySide6-Fluent-Widgets==1.11.1 / PySideSix-Frameless-Window==0.8.2 於 build.yml 安裝）
 darkdetect==0.8.0
-pywin32==311
 # (v1.8.0 起不再需要 Pillow：程式只讀取舊 Excel、匯出新檔，不再存回含圖片的 Excel；
 #  打包 spec 也已排除 PIL。)
 
