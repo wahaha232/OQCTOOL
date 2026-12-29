@@ -39,7 +39,8 @@ def _rows(db: str) -> list:
     try:
         cols = [r[1] for r in conn.execute("PRAGMA table_info(records)")
                 if r[1] != "updated_at"]
-        return conn.execute(f"SELECT {', '.join(cols)} FROM records ORDER BY id").fetchall()
+        # 離線驗證腳本；cols 來自 SQLite 自身 PRAGMA table_info
+        return conn.execute(f"SELECT {', '.join(cols)} FROM records ORDER BY id").fetchall()  # nosemgrep: python.sqlalchemy.security.sqlalchemy-execute-raw-query.sqlalchemy-execute-raw-query
     finally:
         conn.close()
 

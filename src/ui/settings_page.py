@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import os
 
+from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QFileDialog, QFormLayout,
                                QHBoxLayout, QLabel, QLineEdit, QMessageBox,
                                QPushButton, QVBoxLayout, QWidget)
@@ -167,11 +168,20 @@ class SettingsPage(QWidget):
         apply_note.setObjectName("Hint")
         form.addRow("", apply_note)
 
-        # 版本資訊
+        # 版本資訊 ＋ 雲端更新（v1.15.0）
+        ver_row = QHBoxLayout()
         self.version_lbl = QLabel(version_with_date())
         self.version_lbl.setObjectName("Hint")
         self.version_lbl.setToolTip(changelog_text(limit=3))
-        form.addRow("軟體版本", self.version_lbl)
+        self.check_update_btn = QPushButton("檢查雲端更新")
+        self.check_update_btn.setCursor(Qt.PointingHandCursor)
+        self.check_update_btn.setToolTip("連線至 GitHub Releases 檢查並下載最新版本。")
+        self.check_update_btn.clicked.connect(self.check_for_updates)
+        ver_row.addWidget(self.version_lbl)
+        ver_row.addSpacing(8)
+        ver_row.addWidget(self.check_update_btn)
+        ver_row.addStretch(1)
+        form.addRow("軟體版本", ver_row)
         ver_note = QLabel(changelog_text(limit=1))
         ver_note.setWordWrap(True)
         ver_note.setObjectName("Hint")
@@ -465,6 +475,127 @@ class SettingsPage(QWidget):
             os.startfile(folder)                           # noqa
         except (OSError, AttributeError) as exc:
             QMessageBox.warning(self, "無法開啟資料夾", str(exc))
+
+    # ------------------------------------------------------------------ #
+    # 雲端更新（v1.15.0）
+    # ------------------------------------------------------------------ #
+    def check_for_updates(self):
+        """檢查 GitHub Releases 最新版本；有新版時提供一鍵下載並重啟更新。"""
+        import sys
+        from pathlib import Path
+        from PySide6.QtCore import QUrl
+        from PySide6.QtGui import QDesktopServices
+        from PySide6.QtWidgets import QApplication, QProgressDialog
+        from src.services.updater_service import (
+            UpdateCancelled,
+            UpdateError,
+            check_latest_release,
+            download_update_to_staging,
+            launch_replace_and_restart,
+        )
+
+        self.check_update_btn.setEnabled(False)
+        self.check_update_btn.setText("檢查中...")
+        QApplication.processEvents()
+        try:
+            info = check_latest_release()
+        except UpdateError as exc:
+            QMessageBox.warning(self, "檢查更新失敗", str(exc))
+            return
+        finally:
+            self.check_update_btn.setEnabled(True)
+            self.check_update_btn.setText("檢查雲端更新")
+
+        if info.message:
+            QMessageBox.information(self, "檢查雲端更新", info.message)
+            return
+
+        if not info.has_update:
+            QMessageBox.information(
+                self,
+                "已是最新版本",
+                f"目前版本 v{info.current_version} 已經是最新版本（雲端最新：v{info.latest_version}）。",
+            )
+            return
+
+        notes_preview = (info.notes[:400] + "…") if len(info.notes) > 400 else info.notes
+        detail = [
+            f"發現新版本：v{info.latest_version}（目前：v{info.current_version}）",
+            "",
+        ]
+        if notes_preview:
+            detail += ["更新內容：", notes_preview, ""]
+        is_frozen = bool(getattr(sys, "frozen", False))
+        if is_frozen and info.download_url:
+            detail.append("按下「立即下載並更新」將自動下載新版執行檔並重新啟動（不會動到您的資料庫與設定）。")
+        else:
+            detail.append("目前非打包版執行檔（或 Release 未附可攜壓縮檔），可開啟網頁手動下載。")
+
+        box = QMessageBox(self)
+        box.setWindowTitle("發現新版本")
+        box.setIcon(QMessageBox.Information)
+        box.setText("\n".join(detail))
+        btn_update = (
+            box.addButton("立即下載並更新", QMessageBox.AcceptRole)
+            if (is_frozen and info.download_url) else None
+        )
+        btn_web = box.addButton("開啟下載頁面", QMessageBox.ActionRole)
+        box.addButton("稍後", QMessageBox.RejectRole)
+        box.exec()
+
+        clicked = box.clickedButton()
+        if clicked is btn_web:
+            QDesktopServices.openUrl(QUrl(info.release_url))
+            return
+        if btn_update is None or clicked is not btn_update:
+            return
+
+        win = self.window()
+        if hasattr(win, "confirm_discard_unsaved") and not win.confirm_discard_unsaved():
+            return
+
+        progress = QProgressDialog(
+            f"正在下載 v{info.latest_version}...", "取消", 0, 100, self)
+        progress.setWindowTitle("下載更新中")
+        progress.setWindowModality(Qt.WindowModal)
+        progress.setMinimumDuration(0)
+        progress.setValue(0)
+
+        def _on_progress(downloaded: int, total: int) -> bool:
+            if total > 0:
+                progress.setValue(min(99, int(downloaded * 100 / total)))
+            else:
+                progress.setRange(0, 0)
+            QApplication.processEvents()
+            return not progress.wasCanceled()
+
+        current_exe = Path(sys.executable).resolve()
+        try:
+            staging = download_update_to_staging(
+                info.download_url,
+                current_exe,
+                asset_name=info.asset_name,
+                on_progress=_on_progress,
+            )
+            progress.setValue(100)
+        except UpdateCancelled:
+            QMessageBox.information(self, "已取消", "已取消下載更新。")
+            return
+        except UpdateError as exc:
+            QMessageBox.warning(self, "下載更新失敗", str(exc))
+            return
+        finally:
+            progress.close()
+
+        try:
+            launch_replace_and_restart(current_exe, staging)
+        except OSError as exc:
+            QMessageBox.warning(self, "啟動更新失敗", f"無法啟動自動更新腳本：{exc}")
+            return
+
+        if hasattr(win, "_quit_confirmed"):
+            win._quit_confirmed = True
+        QApplication.instance().quit()
 
     # ------------------------------------------------------------------ #
     def reload_all(self):

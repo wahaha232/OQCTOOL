@@ -246,7 +246,8 @@ def ensure_schema(conn: sqlite3.Connection) -> None:
         for target in range(version + 1, SCHEMA_VERSION + 1):
             for stmt in _split_sql(_MIGRATIONS[target]):
                 conn.execute(stmt)
-            conn.execute(f"PRAGMA user_version = {int(target)}")
+            # sqlite3 PRAGMA 僅接受整數字面值，target 為 range 整數常數
+            conn.execute(f"PRAGMA user_version = {int(target)}")  # nosemgrep: python.sqlalchemy.security.sqlalchemy-execute-raw-query.sqlalchemy-execute-raw-query
         conn.execute("COMMIT")
     except Exception:
         try:
@@ -410,8 +411,9 @@ class SqliteRecordRepository(RecordRepository):
         sql = "SELECT * FROM records"
         if not include_deleted:
             sql += " WHERE deleted = 0"
+        # sqlite3 固定常數字串拼接（無任何外部輸入）
         rows = self._run_read(
-            lambda conn: conn.execute(sql + " ORDER BY id").fetchall())
+            lambda conn: conn.execute(sql + " ORDER BY id").fetchall())  # nosemgrep: python.sqlalchemy.security.sqlalchemy-execute-raw-query.sqlalchemy-execute-raw-query
         return [ExportRow(record=row_to_record(r), deleted=bool(r["deleted"]),
                           deleted_note=r["deleted_note"] or "",
                           report_type_raw=r["report_type_raw"] or "")
@@ -439,7 +441,8 @@ class SqliteRecordRepository(RecordRepository):
         if exclude_id is not None:
             sql += " AND id <> ?"
             params.append(exclude_id)
-        return conn.execute(sql + " ORDER BY id LIMIT 1", params).fetchone()
+        # sqlite3 參數化查詢，僅附加固定條件字面值
+        return conn.execute(sql + " ORDER BY id LIMIT 1", params).fetchone()  # nosemgrep: python.sqlalchemy.security.sqlalchemy-execute-raw-query.sqlalchemy-execute-raw-query
 
     @classmethod
     def _check_duplicate(cls, conn, document_number: str,
@@ -473,7 +476,8 @@ class SqliteRecordRepository(RecordRepository):
             values["updated_at"] = datetime_to_text(datetime.now())
             cols = ", ".join(values)
             marks = ", ".join("?" for _ in values)
-            cur = conn.execute(f"INSERT INTO records ({cols}) VALUES ({marks})",
+            # sqlite3 參數化查詢；cols/marks 皆來自 record_to_row 內部固定鍵名
+            cur = conn.execute(f"INSERT INTO records ({cols}) VALUES ({marks})",  # nosemgrep: python.sqlalchemy.security.sqlalchemy-execute-raw-query.sqlalchemy-execute-raw-query
                                list(values.values()))
             return int(cur.lastrowid)
 
@@ -518,7 +522,8 @@ class SqliteRecordRepository(RecordRepository):
             values["report_type_raw"] = ""
             values["updated_at"] = datetime_to_text(datetime.now())
             assigns = ", ".join(f"{c} = ?" for c in values)
-            conn.execute(f"UPDATE records SET {assigns} WHERE id = ?",
+            # sqlite3 參數化查詢；assigns 欄位名皆來自 record_to_row 內部固定鍵名
+            conn.execute(f"UPDATE records SET {assigns} WHERE id = ?",  # nosemgrep: python.sqlalchemy.security.sqlalchemy-execute-raw-query.sqlalchemy-execute-raw-query
                          [*values.values(), record_id])
 
         self._run_write(work)

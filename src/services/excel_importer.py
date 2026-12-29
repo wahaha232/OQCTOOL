@@ -231,7 +231,8 @@ def import_excel(xlsx_path: str, sheet_name: str | None, db_path: str,
             })
             cols = ", ".join(values)
             marks = ", ".join("?" for _ in values)
-            conn.execute(f"INSERT INTO records ({cols}) VALUES ({marks})",
+            # sqlite3 參數化查詢；cols/marks 皆來自程式內部固定鍵名（非使用者輸入）
+            conn.execute(f"INSERT INTO records ({cols}) VALUES ({marks})",  # nosemgrep: python.sqlalchemy.security.sqlalchemy-execute-raw-query.sqlalchemy-execute-raw-query
                          list(values.values()))
             result.total_rows += 1
             if row.deleted:
